@@ -1,12 +1,11 @@
-
 from logging.config import fileConfig
 
 from alembic import context
 
-import app.models
+import app.models  # noqa: F401 - register models on Base.metadata
+from app.core.config import settings
 from app.db.base import Base
 from app.db.session import engine
-from config import DATABASE_URL
 
 config = context.config
 
@@ -14,21 +13,24 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+database_url = settings.database_url
 
 
 def include_object(obj, name, type_, reflected, compare_to):
+    """Keep Alembic focused on tables owned by this application."""
     if type_ == "table" and reflected and compare_to is None:
         return False
 
     return True
 
 
-def run_migrations_offline():
+def run_migrations_offline() -> None:
     context.configure(
-        url=DATABASE_URL,
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         compare_type=True,
+        compare_server_default=True,
         include_object=include_object,
     )
 
@@ -36,12 +38,13 @@ def run_migrations_offline():
         context.run_migrations()
 
 
-def run_migrations_online():
+def run_migrations_online() -> None:
     with engine.connect() as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            compare_server_default=True,
             include_object=include_object,
         )
 

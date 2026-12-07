@@ -1,27 +1,59 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(
-    title="Eventify API", description="Event Management System", version="1.0.0"
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+from app.api.v1.router import api_router
+from app.core.config import settings
+from app.core.exceptions import register_exception_handlers
+from app.db.session import dispose_engine
 
 
-@app.get("/")
-def home():
-    return {"message": "Welcome to Eventify API", "status": "running"}
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifecycle hooks."""
+    try:
+        yield
+    finally:
+        dispose_engine()
 
 
-@app.get("/api/health")
-def health():
-    return {"status": "healthy"}
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title=settings.app_name,
+        description="Event Management System",
+        version=settings.app_version,
+        debug=settings.debug,
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept", "Origin"],
+        expose_headers=["WWW-Authenticate"],
+        max_age=600,
+    )
+
+    register_exception_handlers(app)
+
+    app.include_router(api_router, prefix="/api/v1")
+
+    @app.get("/", tags=["Health"])
+    def home():
+        return {
+            "message": "Welcome to Eventify API",
+            "status": "running",
+        }
+
+    # Kept for backwards compatibility with the existing health check.
+    @app.get("/api/health", tags=["Health"])
+    def legacy_health():
+        return {"status": "healthy"}
+
+    return app
 
 
-
+app = create_app()

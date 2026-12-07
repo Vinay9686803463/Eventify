@@ -1,6 +1,6 @@
-
 from typing import Annotated
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 
@@ -9,9 +9,10 @@ from app.core.dependencies import (
     DatabaseSession,
     require_roles,
 )
-from app.core.security import create_access_token
-from app.models.user import User
+from app.core.rate_limit import rate_limit
+from app.models.user import User, UserRole
 from app.schemas.auth import (
+    RefreshTokenRequest,
     TokenResponse,
     UserLogin,
     UserRegister,
@@ -20,11 +21,13 @@ from app.schemas.auth import (
 from app.services.auth_service import (
     authenticate_user,
     get_user_by_email,
+    get_user_from_refresh_token,
+    issue_token_pair,
     register_user,
 )
 
 router = APIRouter(
-    prefix="/api/v1/auth",
+    prefix="/auth",
     tags=["Authentication"],
 )
 
@@ -33,17 +36,12 @@ router = APIRouter(
     "/register",
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit)],
 )
 def register(data: UserRegister, db: DatabaseSession):
-    if len(data.full_name.strip()) < 2:
-        raise HTTPException(
-            status_code=422,
-            detail="Full name must contain at least 2 characters",
-        )
-
     if get_user_by_email(db, data.email):
         raise HTTPException(
-            status_code=409,
+            status_code=status.HTTP_409_CONFLICT,
             detail="Email already registered",
         )
 
@@ -55,7 +53,7 @@ def register(data: UserRegister, db: DatabaseSession):
 
         if get_user_by_email(db, data.email):
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="Email already registered",
             ) from exc
 
@@ -65,6 +63,7 @@ def register(data: UserRegister, db: DatabaseSession):
 @router.post(
     "/login",
     response_model=TokenResponse,
+    dependencies=[Depends(rate_limit)],
 )
 def login(data: UserLogin, db: DatabaseSession):
     user = authenticate_user(
@@ -75,14 +74,37 @@ def login(data: UserLogin, db: DatabaseSession):
 
     if user is None:
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    return TokenResponse(
-        access_token=create_access_token(user.id)
-    )
+    return TokenResponse(**issue_token_pair(user))
+
+
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit)],
+)
+def refresh(data: RefreshTokenRequest, db: DatabaseSession):
+    try:
+        user = get_user_from_refresh_token(db, data.refresh_token)
+    except (jwt.InvalidTokenError, ValueError, KeyError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return TokenResponse(**issue_token_pair(user))
 
 
 @router.get(
@@ -97,11 +119,10 @@ def profile(user: CurrentUser):
 def admin_check(
     user: Annotated[
         User,
-        Depends(require_roles("admin")),
+        Depends(require_roles(UserRole.ADMIN)),
     ],
 ):
     return {
         "message": "Admin access granted",
         "role": user.role,
     }
-

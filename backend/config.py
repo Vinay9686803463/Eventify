@@ -1,23 +1,22 @@
-import os
-from pathlib import Path
+"""Backward-compatible configuration module.
 
-from dotenv import load_dotenv
+Existing scripts (Alembic, diagnostics, deployment commands) import values
+from this top-level module. The real configuration lives in
+``app/core/config.py`` so there is a single validated source of truth.
+"""
 
-BASE_DIR = Path(__file__).resolve().parent
+from app.core.config import BASE_DIR, settings
 
-load_dotenv(BASE_DIR / ".env")
+APP_NAME = settings.app_name
+APP_VERSION = settings.app_version
+DATABASE_URL = settings.database_url
+FRONTEND_URL = settings.frontend_url
 
-APP_NAME = "Eventify API"
-APP_VERSION = "1.0.0"
-
-DATABASE_URL = os.getenv("DATABASE_URL")
-
-if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL is missing from .env")
-
-if DATABASE_URL.startswith("postgresql://"):
-    DATABASE_URL = DATABASE_URL.replace(
-        "postgresql://",
-        "postgresql+psycopg://",
-        1,
-    )
+__all__ = [
+    "APP_NAME",
+    "APP_VERSION",
+    "BASE_DIR",
+    "DATABASE_URL",
+    "FRONTEND_URL",
+    "settings",
+]

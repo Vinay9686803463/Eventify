@@ -1,0 +1,143 @@
+"""Application configuration loaded from environment variables.
+
+The backend keeps all secrets in ``backend/.env``. This module only reads
+them; it never writes or logs their values.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = BASE_DIR / ".env"
+
+
+class Settings(BaseSettings):
+    """Typed application settings.
+
+    Environment variable names are kept intentionally explicit so the
+    existing ``.env`` file continues to work without any changes.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    app_name: str = Field(default="Eventify API", alias="APP_NAME")
+    app_version: str = Field(default="1.0.0", alias="APP_VERSION")
+    debug: bool = Field(default=False, alias="DEBUG")
+
+    database_url: str = Field(alias="DATABASE_URL")
+    eventify_jwt_secret: str = Field(
+        min_length=32,
+        alias="EVENTIFY_JWT_SECRET",
+    )
+
+    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    access_token_expire_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=24 * 60,
+        alias="ACCESS_TOKEN_EXPIRE_MINUTES",
+    )
+    refresh_token_expire_days: int = Field(
+        default=7,
+        ge=1,
+        le=30,
+        alias="REFRESH_TOKEN_EXPIRE_DAYS",
+    )
+
+    frontend_url: str = Field(
+        default="http://localhost:5173",
+        alias="FRONTEND_URL",
+    )
+    cors_origins_raw: str = Field(default="", alias="CORS_ORIGINS")
+
+    # ``scrypt`` is Werkzeug's current recommended default. Existing hashes
+    # created with pwdlib/Argon2 are still accepted by the verifier.
+    password_hash_method: str = Field(
+        default="scrypt",
+        alias="PASSWORD_HASH_METHOD",
+    )
+
+    # In-process rate limiting foundation. For multiple workers this should
+    # be replaced by a shared store (for example Redis).
+    auth_rate_limit_enabled: bool = Field(
+        default=True,
+        alias="AUTH_RATE_LIMIT_ENABLED",
+    )
+    auth_rate_limit_attempts: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        alias="AUTH_RATE_LIMIT_ATTEMPTS",
+    )
+    auth_rate_limit_window_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=3600,
+        alias="AUTH_RATE_LIMIT_WINDOW_SECONDS",
+    )
+
+    @field_validator("database_url")
+    @classmethod
+    def normalise_database_url(cls, value: str) -> str:
+        """Ensure SQLAlchemy always uses the Psycopg 3 driver."""
+        value = value.strip()
+
+        if value.startswith("postgres://"):
+            value = value.replace("postgres://", "postgresql://", 1)
+
+        if value.startswith("postgresql://"):
+            value = value.replace(
+                "postgresql://",
+                "postgresql+psycopg://",
+                1,
+            )
+
+        return value
+
+    @field_validator("frontend_url")
+    @classmethod
+    def validate_frontend_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+
+        if not value:
+            raise ValueError("FRONTEND_URL must not be empty")
+
+        if value == "*":
+            raise ValueError(
+                "FRONTEND_URL cannot be '*' when credentials are enabled"
+            )
+
+        return value
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Return the explicit list of allowed browser origins."""
+        origins = {self.frontend_url}
+
+        for origin in self.cors_origins_raw.split(","):
+            origin = origin.strip().rstrip("/")
+            if origin:
+                origins.add(origin)
+
+        return sorted(origins)
+
+    @property
+    def access_token_expire_seconds(self) -> int:
+        return self.access_token_expire_minutes * 60
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

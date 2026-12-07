@@ -1,5 +1,5 @@
-
 from typing import Annotated
+from uuid import UUID
 
 import jwt
 from fastapi import Depends, HTTPException, status
@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import decode_access_token
 from app.db.session import get_db
-from app.models.user import User
+from app.models.user import User, UserRole
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -35,15 +35,8 @@ def get_current_user(
         raise unauthorized
 
     try:
-        payload = decode_access_token(
-            credentials.credentials
-        )
-
-        if payload.get("type") != "access":
-            raise unauthorized
-
-        user_id = int(payload["sub"])
-
+        payload = decode_access_token(credentials.credentials)
+        user_id = UUID(str(payload["sub"]))
     except (jwt.InvalidTokenError, ValueError, KeyError) as exc:
         raise unauthorized from exc
 
@@ -55,14 +48,17 @@ def get_current_user(
     return user
 
 
-CurrentUser = Annotated[
-    User, Depends(get_current_user)
-]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def require_roles(*roles: str):
+def require_roles(*roles: str | UserRole):
+    """Build a dependency that allows only the supplied roles."""
+    allowed_roles = {
+        role.value if isinstance(role, UserRole) else role for role in roles
+    }
+
     def check_role(user: CurrentUser) -> User:
-        if user.role not in roles:
+        if user.role not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Insufficient permissions",
@@ -71,4 +67,3 @@ def require_roles(*roles: str):
         return user
 
     return check_role
-

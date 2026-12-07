@@ -1,32 +1,79 @@
-
 from datetime import datetime
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+)
+
+from app.models.user import UserRole
+from app.utils.email import normalize_email
 
 
 class UserRegister(BaseModel):
+    """Public registration payload.
+
+    ``extra="forbid"`` is important: it prevents a caller from injecting
+    ``role``, ``is_active`` or other privileged fields into registration.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     full_name: str = Field(min_length=2, max_length=150)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
 
+    @field_validator("full_name")
+    @classmethod
+    def normalise_full_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+
+        if len(value) < 2:
+            raise ValueError("Full name must contain at least 2 characters")
+
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: EmailStr) -> str:
+        return normalize_email(str(value))
+
 
 class UserLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: EmailStr) -> str:
+        return normalize_email(str(value))
+
+
+class RefreshTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1, max_length=4096)
 
 
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    id: UUID
     full_name: str
     email: EmailStr
-    role: str
+    role: UserRole
     is_active: bool
     created_at: datetime
+    updated_at: datetime
 
 
 class TokenResponse(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str = "bearer"
-
+    expires_in: int

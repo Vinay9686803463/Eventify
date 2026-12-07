@@ -1,18 +1,19 @@
-from flask import Flask, jsonify
+"""Development entry point for the FastAPI application.
 
-app = Flask(__name__)
+Run from the ``backend`` directory:
 
+    python run.py
 
-@app.get("/api/v1/health")
-def health():
-    return jsonify(
-        {
-            "status": "success",
-            "message": "Eventify API is running",
-            "version": "1.0.0",
-        }
-    )
+For production use:
+    uvicorn main:app --host 0.0.0.0 --port 8000
+"""
 
+import uvicorn
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    uvicorn.run(
+        "main:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=True,
+    )
