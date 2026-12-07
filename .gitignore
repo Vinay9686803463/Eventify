@@ -1,24 +1,19 @@
 # Python
+# cspell:ignore pycache venv
 .venv/
-venv/
+.venv-backup/
 __pycache__/
 *.pyc
-.pytest_cache/
-.ruff_cache/
-
-# Node.js
-node_modules/
-dist/
+requirements-system-backup.txt
 
 # Environment variables
 .env
 .env.*
 !.env.example
 
-# Editors and OS
-.vscode/
-.idea/
-.DS_Store
+# Node.js
+node_modules/
+dist/
 
 # Logs
 *.log
