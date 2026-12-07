@@ -1,19 +1,32 @@
-# Python
-# cspell:ignore pycache venv
+# Python virtual environments
 .venv/
 .venv-backup/
+venv/
+
+# Python cache
 __pycache__/
-*.pyc
-requirements-system-backup.txt
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # Environment variables
 .env
 .env.*
 !.env.example
 
+# Backup files
+requirements-system-backup.txt
+
 # Node.js
 node_modules/
 dist/
+.vite/
 
 # Logs
 *.log
+
+# System files
+.DS_Store
+Thumbs.db
