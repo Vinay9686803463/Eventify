@@ -6,7 +6,7 @@ existing accounts keep working after the upgrade.
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import jwt
@@ -64,7 +64,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
     try:
         return check_password_hash(hashed_password, plain_password)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         logger.warning("Unrecognised password hash format")
         return False
 
@@ -74,7 +74,7 @@ def _create_token(
     token_type: str,
     expires_delta: timedelta,
 ) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     payload = {
         "sub": str(user_id),

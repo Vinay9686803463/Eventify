@@ -18,7 +18,7 @@ _ERROR_CODES = {
     status.HTTP_404_NOT_FOUND: "not_found",
     status.HTTP_405_METHOD_NOT_ALLOWED: "method_not_allowed",
     status.HTTP_409_CONFLICT: "conflict",
-    status.HTTP_422_UNPROCESSABLE_ENTITY: "validation_error",
+    status.HTTP_422_UNPROCESSABLE_CONTENT: "validation_error",
     status.HTTP_429_TOO_MANY_REQUESTS: "rate_limited",
 }
 
@@ -90,7 +90,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         ]
 
         return _error_response(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Request validation failed",
             "validation_error",
             errors=errors,

@@ -39,16 +39,11 @@ def test_register_rejects_admin_role_injection(client, db_session):
     assert response.status_code == 422
     assert response.json()["code"] == "validation_error"
 
-    user = db_session.scalar(
-        select(User).where(User.email == "malicious@example.com")
-    )
+    user = db_session.scalar(select(User).where(User.email == "malicious@example.com"))
     assert user is None
 
 
-def test_register_rejects_duplicate_email_case_insensitively(
-    register,
-    login,
-):
+def test_register_rejects_duplicate_email_case_insensitively(register):
     first = register(email="Duplicate@Example.com")
     second = register(email="duplicate@example.com")
 
@@ -110,9 +105,7 @@ def test_login_rejects_unknown_email(login):
 def test_inactive_user_cannot_login(db_session, register, login):
     register()
 
-    user = db_session.scalar(
-        select(User).where(User.email == "customer@example.com")
-    )
+    user = db_session.scalar(select(User).where(User.email == "customer@example.com"))
     assert user is not None
 
     user.is_active = False
@@ -194,9 +187,7 @@ def test_refresh_rejects_deactivated_user(
     register()
     tokens = login().json()
 
-    user = db_session.scalar(
-        select(User).where(User.email == "customer@example.com")
-    )
+    user = db_session.scalar(select(User).where(User.email == "customer@example.com"))
     assert user is not None
     user.is_active = False
     db_session.commit()
@@ -222,9 +213,7 @@ def test_admin_route_requires_admin_role(client, db_session, register, login):
     assert denied.status_code == 403
     assert denied.json()["code"] == "forbidden"
 
-    user = db_session.scalar(
-        select(User).where(User.email == "customer@example.com")
-    )
+    user = db_session.scalar(select(User).where(User.email == "customer@example.com"))
     assert user is not None
     user.role = "admin"
     db_session.commit()

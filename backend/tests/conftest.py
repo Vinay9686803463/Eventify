@@ -3,11 +3,13 @@ import os
 # Configure the application before importing it. These values are only for
 # the isolated SQLite test suite; no Neon database is touched.
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
-os.environ["EVENTIFY_JWT_SECRET"] = (
-    "eventify-test-secret-key-0123456789abcdef"
-)
+os.environ["EVENTIFY_JWT_SECRET"] = "eventify-test-secret-key-0123456789abcdef"
 os.environ["FRONTEND_URL"] = "http://localhost:5173"
 os.environ["AUTH_RATE_LIMIT_ENABLED"] = "false"
+os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
+os.environ["REFRESH_TOKEN_EXPIRE_DAYS"] = "7"
+os.environ["CORS_ORIGINS"] = ""
+os.environ["PASSWORD_HASH_METHOD"] = "scrypt"
 
 import pytest
 from fastapi.testclient import TestClient

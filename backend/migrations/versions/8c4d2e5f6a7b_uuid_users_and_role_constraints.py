@@ -58,7 +58,7 @@ def upgrade() -> None:
                     'Cannot normalize emails: duplicate addresses exist';
             END IF;
         END
-        $$;
+        $$
         """
     )
 
@@ -117,7 +117,7 @@ def upgrade() -> None:
             NEW.updated_at = now();
             RETURN NEW;
         END;
-        $$ LANGUAGE plpgsql;
+        $$ LANGUAGE plpgsql
         """
     )
     op.execute(
@@ -125,7 +125,7 @@ def upgrade() -> None:
         CREATE TRIGGER trg_users_set_updated_at
         BEFORE UPDATE ON users
         FOR EACH ROW
-        EXECUTE FUNCTION set_users_updated_at();
+        EXECUTE FUNCTION set_users_updated_at()
         """
     )
 

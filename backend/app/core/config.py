@@ -112,9 +112,7 @@ class Settings(BaseSettings):
             raise ValueError("FRONTEND_URL must not be empty")
 
         if value == "*":
-            raise ValueError(
-                "FRONTEND_URL cannot be '*' when credentials are enabled"
-            )
+            raise ValueError("FRONTEND_URL cannot be '*' when credentials are enabled")
 
         return value
 
