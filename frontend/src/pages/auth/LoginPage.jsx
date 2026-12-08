@@ -14,8 +14,8 @@ import {
 
 const LoginPage = () => {
   const [email, setEmail] = useState('');
-  const [password, setPassword] => useState('');
-  const [showPassword, setShowPassword] => useState(false);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
@@ -57,6 +57,12 @@ const LoginPage = () => {
     navigate(from, { replace: true });
     return null;
   }
+  
+  const loginButton = isLoading ? (
+    <span>Logging in...</span>
+  ) : (
+    'Login'
+  );
   
   return (
     <section className="min-h-screen bg-background">
@@ -110,11 +116,7 @@ const LoginPage = () => {
               </div>
               
               <BtnPrimary type="submit" disabled={isLoading}>
-                {isLoading ? (
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />Logging in
-                ) : (
-                  'Login'
-                )}
+                {loginButton}
               </BtnPrimary>
               
               <BtnGhost variant="outline" size="sm" onClick={() => navigate('/register')}>

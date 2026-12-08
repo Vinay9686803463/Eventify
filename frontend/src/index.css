@@ -1,25 +1,13 @@
-/* ============ Eventify Global Styles ============ */
-
 :root {
-  --ff: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --fc: #0d0d0d;
-  --fc-soft: #1e1e1e;
-  --fc-muted: #6b6375;
-  --fc-subtle: #9aa0a6;
-  --ac: #a367e5; /* primary purple */
-  --ac-soft: rgba(163, 103, 229, 0.12);
-  --ac-border: rgba(163, 103, 229, 0.35);
-  --accent-blue: #63b3ed;
-  --accent-purple: #a367e5;
-  --accent-gradient: linear-gradient(135deg, #a367e5, #63b3ed);
   --bg: #0d0d0d;
   --bg-card: #1a1a1a;
+  --fc: #e8e6e3;
+  --fc-muted: #6b6375;
+  --ac: #a367e5;
+  --ac-soft: rgba(163, 103, 229, 0.12);
+  --accent-blue: #63b3ed;
   --border: #2a2a2a;
   --radius: 12px;
-  --shadow-sm: 0 2px 6px rgba(0,0,0,0.3);
-  --shadow: 0 4px 12px rgba(0,0,0,0.4);
-  --shadow-lg: 0 8px 24px rgba(0,0,0,0.5);
-  --transition: all 0.2s ease;
 }
 
 * {
@@ -34,23 +22,11 @@ html {
 }
 
 body {
-  font-family: var(--ff);
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   background: var(--bg);
-  color: #e8e6e3;
+  color: var(--fc);
   min-height: 100vh;
   line-height: 1.6;
-}
-
-/* Background pattern */
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  background-image: 
-    radial-gradient(ellipse at 20% 20%, rgba(163, 103, 229, 0.08) 0%, transparent 50%),
-    radial-gradient(ellipse at 80% 80%, rgba(99, 179, 237, 0.05) 0%, transparent 50%);
-  pointer-events: none;
-  z-index: -1;
 }
 
 a {
@@ -67,8 +43,62 @@ img {
   height: auto;
 }
 
-/* ============ Utility Classes ============ */
+a:hover {
+  color: var(--ac);
+}
 
+/* Button styles */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-radius: var(--radius);
+  font-weight: 500;
+  font-size: 15px;
+  transition: all 0.2s ease;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, var(--ac), var(--accent-blue));
+  color: #fff;
+}
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+}
+
+.btn-secondary {
+  background: var(--bg-card);
+  color: var(--fc);
+  border: 1px solid var(--border);
+}
+
+.btn-secondary:hover {
+  border-color: var(--ac);
+  background: var(--ac-soft);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: #888;
+}
+
+.btn-ghost:hover {
+  color: var(--ac);
+}
+
+/* Focus states */
+.focus-visible:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
+}
+
+/* Container */
 .container {
   max-width: 1440px;
   margin: 0 auto;
@@ -91,59 +121,7 @@ img {
   }
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 24px;
-  border-radius: var(--radius);
-  font-weight: 500;
-  font-size: 15px;
-  transition: var(--transition);
-  border: none;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.btn-primary {
-  background: var(--ac-gradient);
-  color: #fff;
-}
-
-.btn-primary:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
-}
-
-.btn-secondary {
-  background: var(--bg-card);
-  color: #e8e6e3;
-  border: 1px solid var(--border);
-}
-
-.btn-secondary:hover {
-  border-color: var(--ac);
-  background: var(--ac-soft);
-}
-
-.btn-ghost {
-  background: transparent;
-  color: #888;
-}
-
-.btn-ghost:hover {
-  color: var(--ac);
-}
-
-/* ============ Focus States ============ */
-
-.focus-visible:focus-visible {
-  outline: 2px solid var(--ac);
-  outline-offset: 2px;
-}
-
-/* ============ Hidden Skip Link ============ */
-
+/* Hidden skip link */
 .skip-link {
   position: absolute;
   left: -9999px;
@@ -163,30 +141,6 @@ img {
   color: #fff;
 }
 
-/* ============ Responsive Utilities ============ */
-
-.hidden {
-  display: none !important;
-}
-
-.visible {
-  display: block !important;
-}
-
-/* ============ Print ============ */
-
-@media print {
-  body * {
-    visibility: hidden;
-  }
-  .page, .page * {
-    visibility: visible;
-  }
-  .page {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    padding: 0;
-  }
-}
+/* Responsive utilities */
+.hidden { display: none !important; }
+.visible { display: block !important; }

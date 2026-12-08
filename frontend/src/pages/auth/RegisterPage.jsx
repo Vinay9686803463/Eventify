@@ -10,20 +10,20 @@ import {
   EyeOff,
   ChevronRight,
   Loader2,
-  AlertCircle,
+  AlertCircle, 
   Flag,
   CheckCircle 
 } from 'lucide-react';
 
 const RegisterPage = () => {
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] => useState('');
-  const [password, setPassword] => useState('');
-  const [confirmPassword, setConfirmPassword] => useState('');
-  [showPassword, setShowPassword] => useState(false);
-  [isLoading, setIsLoading] => useState(false);
-  [error, setError] => useState('');
-  [success, setSuccess] => useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const { login, user } = useAuth();
@@ -56,8 +56,7 @@ const RegisterPage = () => {
     }
     
     try {
-      // In production, call: api.auth.register({ fullName, email, password })
-      // For now, simulate
+      // Simulate registration
       setSuccess(true);
       
       // Auto-login after registration
@@ -76,6 +75,12 @@ const RegisterPage = () => {
     navigate(from, { replace: true });
     return null;
   }
+  
+  const registerButton = isLoading ? (
+    <span>Creating account...</span>
+  ) : (
+    'Create Account'
+  );
   
   return (
     <section className="min-h-screen bg-background">
@@ -158,11 +163,7 @@ const RegisterPage = () => {
               </div>
               
               <BtnPrimary type="submit" disabled={isLoading}>
-                {isLoading ? (
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />Creating account
-                ) : (
-                  'Create Account'
-                )}
+                {registerButton}
               </BtnPrimary>
               
               <BtnGhost variant="outline" size="sm" onClick={() => navigate('/login')}>
@@ -176,7 +177,7 @@ const RegisterPage = () => {
   );
 };
 
-// LabelledInput component (same as LoginPage)
+// LabelledInput component
 const LabelledInput = ({ label, icon, type, value, onChange, required, children }) => {
   return (
     <div>

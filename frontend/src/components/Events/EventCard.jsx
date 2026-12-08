@@ -3,6 +3,7 @@ import { Calendar, MapPin, Ticket, Heart } from 'lucide-react';
 
 const EventCard = ({ event, showSidebar = false }) => {
   const isFree = event.is_free || event.price === '0' || event.price === 0;
+  const priceClass = isFree ? 'var(--ac)' : 'var(--accent-blue)';
   
   return (
     <Link
@@ -30,7 +31,7 @@ const EventCard = ({ event, showSidebar = false }) => {
             <span className="text-sm text-[var(--fc)]">{event.start_date}</span>
           </div>
           <div className="text-right">
-            <span className={`text-[${isFree ? 'var(--ac)' : 'var(--accent-blue)'}`} font-medium}>
+            <span className={priceClass} font-medium>
               {event.price_display || (isFree ? 'Free' : `$${event.price}`)}
             </span>
           </div>
