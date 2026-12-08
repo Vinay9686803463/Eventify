@@ -1,49 +1,31 @@
-import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import (
-    Boolean,
-    CheckConstraint,
-    DateTime,
-    String,
-    Uuid,
-    func,
-)
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Boolean, DateTime, String, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
 
 class UserRole(StrEnum):
-    """Roles supported by the Eventify portals."""
+    """Roles supported by the Eventify portals.
 
-    CUSTOMER = "customer"
+    The values intentionally match the live ``users`` table defaults so the
+    application stays compatible with the existing database schema.
+    """
+
+    ATTENDEE = "attendee"
     ORGANIZER = "organizer"
     ADMIN = "admin"
 
 
 ROLE_VALUES = tuple(role.value for role in UserRole)
-ROLE_CHECK_SQL = "role IN ('customer', 'organizer', 'admin')"
-EMAIL_NORMALIZATION_SQL = "email = lower(trim(email))"
 
 
 class User(Base):
     __tablename__ = "users"
 
-    __table_args__ = (
-        CheckConstraint(ROLE_CHECK_SQL, name="ck_users_role_valid"),
-        CheckConstraint(
-            EMAIL_NORMALIZATION_SQL,
-            name="ck_users_email_normalized",
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-    )
+    id: Mapped[int] = mapped_column(primary_key=True)
 
     full_name: Mapped[str] = mapped_column(String(150))
 
@@ -57,8 +39,8 @@ class User(Base):
 
     role: Mapped[str] = mapped_column(
         String(30),
-        default=UserRole.CUSTOMER.value,
-        server_default=UserRole.CUSTOMER.value,
+        default=UserRole.ATTENDEE.value,
+        server_default=UserRole.ATTENDEE.value,
     )
 
     is_active: Mapped[bool] = mapped_column(
@@ -79,6 +61,10 @@ class User(Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+    organized_events = relationship("Event", back_populates="organizer")
+    registrations = relationship("Registration", back_populates="user")
+    waitlist_entries = relationship("WaitlistEntry", back_populates="user")
 
     def __repr__(self) -> str:  # pragma: no cover - debugging helper
         return f"<User id={self.id!r} email={self.email!r} role={self.role!r}>"

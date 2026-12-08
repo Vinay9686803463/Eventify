@@ -1,5 +1,3 @@
-from uuid import UUID
-
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -21,7 +19,7 @@ def get_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(User.email == normalize_email(email)))
 
 
-def get_user_by_id(db: Session, user_id: UUID) -> User | None:
+def get_user_by_id(db: Session, user_id: int) -> User | None:
     return db.get(User, user_id)
 
 
@@ -30,7 +28,7 @@ def register_user(db: Session, data: UserRegister) -> User:
         full_name=" ".join(data.full_name.split()),
         email=normalize_email(str(data.email)),
         password_hash=hash_password(data.password),
-        role=UserRole.CUSTOMER.value,
+        role=UserRole.ATTENDEE.value,
         is_active=True,
     )
 
@@ -67,7 +65,7 @@ def get_user_from_refresh_token(
     refresh_token: str,
 ) -> User | None:
     payload = decode_refresh_token(refresh_token)
-    user_id = UUID(str(payload["sub"]))
+    user_id = int(str(payload["sub"]))
     user = get_user_by_id(db, user_id)
 
     if user is None or not user.is_active:

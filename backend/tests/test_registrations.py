@@ -1,0 +1,418 @@
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.models.category import Category
+from app.models.event import Event, EventStatus
+from app.models.registration import TicketType
+from app.models.ticket import Ticket
+from app.models.user import User, UserRole
+
+
+def _make_admin(db_session, email="admin@example.com"):
+    # create via direct DB for tests
+    from app.core.security import hash_password
+
+    user = User(
+        full_name="Admin User",
+        email=email,
+        password_hash=hash_password("StrongPassword123"),
+        role=UserRole.ADMIN.value,
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    return user
+
+
+def _make_organizer(db_session, email="org@example.com"):
+    from app.core.security import hash_password
+
+    user = User(
+        full_name="Organizer User",
+        email=email,
+        password_hash=hash_password("StrongPassword123"),
+        role=UserRole.ORGANIZER.value,
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+    return user
+
+
+def _auth_headers(client, email, password="StrongPassword123"):
+    resp = client.post(
+        "/api/v1/auth/login", json={"email": email, "password": password}
+    )
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _create_category(db_session, name="General"):
+    category = Category(
+        name=name,
+        slug=f"{name.lower().replace(' ', '-')}-{datetime.now(UTC).timestamp()}",
+        description="Test category",
+        is_active=True,
+    )
+    db_session.add(category)
+    db_session.commit()
+    db_session.refresh(category)
+    return category
+
+
+def _create_published_event(
+    db_session,
+    organizer_id,
+    *,
+    capacity=10,
+    is_free=True,
+    base_price="0.00",
+    category_id=None,
+):
+    now = datetime.now(UTC)
+    if category_id is None:
+        category_id = _create_category(db_session).id
+    event = Event(
+        organizer_id=organizer_id,
+        category_id=category_id,
+        title="Test Event",
+        slug=f"test-event-{now.timestamp()}",
+        description="Desc",
+        status=EventStatus.PUBLISHED.value,
+        start_time=now + timedelta(days=2),
+        end_time=now + timedelta(days=2, hours=2),
+        registration_open_at=now - timedelta(hours=1),
+        registration_close_at=now + timedelta(days=1),
+        capacity=capacity,
+        available_seats=capacity,
+        is_free=is_free,
+        base_price=Decimal(base_price),
+        is_active=True,
+    )
+    db_session.add(event)
+    db_session.commit()
+    db_session.refresh(event)
+    return event
+
+
+def _create_ticket_type(
+    db_session, event_id, *, name="General", price="0.00", quantity=10
+):
+    tt = TicketType(
+        event_id=event_id,
+        name=name,
+        description="desc",
+        price=Decimal(price),
+        quantity=quantity,
+        is_active=True,
+    )
+    db_session.add(tt)
+    db_session.commit()
+    db_session.refresh(tt)
+    return tt
+
+
+def test_register_free_event_creates_confirmed_registration_and_ticket(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=5, is_free=True)
+    _create_ticket_type(db_session, event.id, name="Free", price="0.00", quantity=5)
+
+    register(email="att@example.com")
+    headers = _auth_headers(client, "att@example.com")
+
+    # get ticket type
+    tts = client.get(f"/api/v1/events/{event.id}/ticket-types")
+    assert tts.status_code == 200
+    tt_id = tts.json()[0]["id"]
+
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt_id, "quantity": 1},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    data = resp.json()
+    assert data["status"] == "confirmed"
+    assert data["quantity"] == 1
+    assert Decimal(str(data["total_amount"])) == Decimal("0.00")
+    assert len(data["tickets"]) == 1
+    assert data["tickets"][0]["status"] == "issued"
+    assert data["registration_number"].startswith("REG-")
+
+    # seats reduced
+    db_session.refresh(event)
+    assert event.available_seats == 4
+
+
+def test_duplicate_registration_rejected(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=5)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=5
+    )
+    register(email="dup@example.com")
+    headers = _auth_headers(client, "dup@example.com")
+
+    r1 = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    )
+    assert r1.status_code == 201
+    r2 = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    )
+    assert r2.status_code == 409
+    assert r2.json()["code"] == "conflict"
+
+
+def test_capacity_limit_prevents_overbooking(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=1)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=1
+    )
+
+    register(email="u1@example.com")
+    register(email="u2@example.com")
+    h1 = _auth_headers(client, "u1@example.com")
+    h2 = _auth_headers(client, "u2@example.com")
+
+    r1 = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=h1,
+    )
+    r2 = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=h2,
+    )
+    assert r1.status_code == 201
+    assert r2.status_code == 409
+    assert (
+        "sold out" in r2.json()["detail"].lower()
+        or "not available" in r2.json()["detail"].lower()
+    )
+
+
+def test_paid_registration_is_pending_and_no_ticket_issued(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    event = _create_published_event(
+        db_session, org.id, capacity=5, is_free=False, base_price="100.00"
+    )
+    tt = _create_ticket_type(
+        db_session, event.id, name="Paid", price="100.00", quantity=5
+    )
+    register(email="payer@example.com")
+    headers = _auth_headers(client, "payer@example.com")
+
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 2},
+        headers=headers,
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["status"] == "pending"
+    assert Decimal(str(data["total_amount"])) == Decimal("200.00")
+    assert data["tickets"] == []
+    assert data["expires_at"] is not None
+
+    # no tickets in db
+    tickets = db_session.scalars(select(Ticket)).all()
+    assert tickets == []
+
+
+def test_cancel_registration_releases_seats(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=2)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=2
+    )
+    register(email="c1@example.com")
+    headers = _auth_headers(client, "c1@example.com")
+
+    reg = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    ).json()
+    db_session.refresh(event)
+    assert event.available_seats == 1
+
+    cancel = client.post(f"/api/v1/registrations/{reg['id']}/cancel", headers=headers)
+    assert cancel.status_code == 200
+    assert cancel.json()["status"] == "cancelled"
+
+    db_session.refresh(event)
+    assert event.available_seats == 2
+
+
+def test_waitlist_join_and_leave(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=1)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=1
+    )
+
+    register(email="w1@example.com")
+    register(email="w2@example.com")
+    h1 = _auth_headers(client, "w1@example.com")
+    h2 = _auth_headers(client, "w2@example.com")
+
+    # fill event
+    r = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=h1,
+    )
+    assert r.status_code == 201
+
+    # join waitlist
+    w = client.post(f"/api/v1/events/{event.id}/waitlist", headers=h2)
+    assert w.status_code == 201
+    assert w.json()["status"] == "waiting"
+
+    # duplicate waitlist
+    w2 = client.post(f"/api/v1/events/{event.id}/waitlist", headers=h2)
+    assert w2.status_code == 409
+
+    # leave
+    d = client.delete(f"/api/v1/events/{event.id}/waitlist", headers=h2)
+    assert d.status_code == 200
+
+    # can rejoin
+    w3 = client.post(f"/api/v1/events/{event.id}/waitlist", headers=h2)
+    assert w3.status_code == 201
+
+
+def test_ticket_ownership_and_organizer_access(client, db_session, register):
+    org = _make_organizer(db_session, email="org2@example.com")
+    _make_organizer(db_session, email="org3@example.com")
+    event = _create_published_event(db_session, org.id, capacity=5)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=5
+    )
+
+    register(email="owner@example.com")
+    register(email="stranger@example.com")
+    owner_h = _auth_headers(client, "owner@example.com")
+    stranger_h = _auth_headers(client, "stranger@example.com")
+    org_h = _auth_headers(client, "org2@example.com")
+    other_org_h = _auth_headers(client, "org3@example.com")
+
+    reg = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=owner_h,
+    ).json()
+    ticket_id = reg["tickets"][0]["id"]
+
+    # owner can see
+    ok = client.get(f"/api/v1/tickets/{ticket_id}", headers=owner_h)
+    assert ok.status_code == 200
+
+    # stranger cannot
+    no = client.get(f"/api/v1/tickets/{ticket_id}", headers=stranger_h)
+    assert no.status_code == 403
+
+    # event organizer can see
+    org_ok = client.get(f"/api/v1/tickets/{ticket_id}", headers=org_h)
+    assert org_ok.status_code == 200
+
+    # other organizer cannot
+    other_no = client.get(f"/api/v1/tickets/{ticket_id}", headers=other_org_h)
+    assert other_no.status_code == 403
+
+    # organizer registrations list
+    regs = client.get(
+        f"/api/v1/organizer/events/{event.id}/registrations", headers=org_h
+    )
+    assert regs.status_code == 200
+    assert len(regs.json()) == 1
+
+    # stranger/other organizer cannot list event registrations
+    denied = client.get(
+        f"/api/v1/organizer/events/{event.id}/registrations", headers=other_org_h
+    )
+    assert denied.status_code == 403
+
+
+def test_admin_can_access_registrations(client, db_session, register):
+    org = _make_organizer(db_session, email="org4@example.com")
+    _make_admin(db_session, email="admin2@example.com")
+    event = _create_published_event(db_session, org.id, capacity=5)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=5
+    )
+    register(email="uadmincase@example.com")
+    user_h = _auth_headers(client, "uadmincase@example.com")
+    admin_h = _auth_headers(client, "admin2@example.com")
+
+    reg = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=user_h,
+    ).json()
+    got = client.get(f"/api/v1/registrations/{reg['id']}", headers=admin_h)
+    assert got.status_code == 200
+    assert got.json()["id"] == reg["id"]
+
+
+def test_registration_rejected_when_closed(client, db_session, register):
+    org = _make_organizer(db_session)
+    now = datetime.now(UTC)
+    category = _create_category(db_session, name="Closed")
+    event = Event(
+        organizer_id=org.id,
+        category_id=category.id,
+        title="Closed Event",
+        slug=f"closed-{now.timestamp()}",
+        status=EventStatus.PUBLISHED.value,
+        start_time=now + timedelta(days=2),
+        end_time=now + timedelta(days=3),
+        registration_open_at=now - timedelta(days=2),
+        registration_close_at=now - timedelta(hours=1),
+        capacity=10,
+        available_seats=10,
+        is_free=True,
+        base_price=Decimal("0.00"),
+        is_active=True,
+    )
+    db_session.add(event)
+    db_session.commit()
+    db_session.refresh(event)
+    tt = _create_ticket_type(db_session, event.id)
+    register(email="late@example.com")
+    headers = _auth_headers(client, "late@example.com")
+
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    )
+    assert resp.status_code == 409
+
+
+def test_availability_endpoint(client, db_session):
+    org = _make_organizer(db_session, email="orgavail@example.com")
+    event = _create_published_event(db_session, org.id, capacity=10)
+    resp = client.get(f"/api/v1/events/{event.id}/availability")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["event_id"] == event.id
+    assert data["capacity"] == 10
+    assert data["available_seats"] == 10
+    assert data["is_registration_open"] is True

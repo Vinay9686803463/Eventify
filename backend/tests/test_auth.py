@@ -1,11 +1,9 @@
-from uuid import UUID
-
 from sqlalchemy import select
 
 from app.models.user import User
 
 
-def test_register_normalizes_email_and_assigns_customer_role(
+def test_register_normalizes_email_and_assigns_attendee_role(
     client,
     register,
 ):
@@ -20,9 +18,9 @@ def test_register_normalizes_email_and_assigns_customer_role(
 
     assert data["email"] == "customer.user@example.com"
     assert data["full_name"] == "Customer User"
-    assert data["role"] == "customer"
+    assert data["role"] == "attendee"
     assert data["is_active"] is True
-    assert isinstance(UUID(data["id"]), UUID)
+    assert isinstance(data["id"], int)
 
 
 def test_register_rejects_admin_role_injection(client, db_session):

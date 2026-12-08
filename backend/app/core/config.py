@@ -59,13 +59,6 @@ class Settings(BaseSettings):
     )
     cors_origins_raw: str = Field(default="", alias="CORS_ORIGINS")
 
-    # ``scrypt`` is Werkzeug's current recommended default. Existing hashes
-    # created with pwdlib/Argon2 are still accepted by the verifier.
-    password_hash_method: str = Field(
-        default="scrypt",
-        alias="PASSWORD_HASH_METHOD",
-    )
-
     # In-process rate limiting foundation. For multiple workers this should
     # be replaced by a shared store (for example Redis).
     auth_rate_limit_enabled: bool = Field(

@@ -1,9 +1,9 @@
-import uuid
 from datetime import UTC, datetime, timedelta
 
 import jwt
 import pytest
 from pwdlib import PasswordHash
+from werkzeug.security import generate_password_hash
 
 from app.core.config import settings
 from app.core.security import (
@@ -17,19 +17,28 @@ from app.core.security import (
 )
 
 
-def test_password_hash_uses_werkzeug_and_verifies():
+def test_new_password_hash_uses_argon2id():
     hashed = hash_password("StrongPassword123")
 
     assert hashed != "StrongPassword123"
-    assert hashed.startswith(("scrypt:", "pbkdf2:"))
+    assert hashed.startswith("$argon2id$")
     assert verify_password("StrongPassword123", hashed) is True
     assert verify_password("WrongPassword123", hashed) is False
 
 
-def test_legacy_argon2_hash_is_still_verifiable():
+def test_existing_argon2_hash_is_still_verifiable():
     legacy_hash = PasswordHash.recommended().hash("LegacyPassword123")
 
+    assert legacy_hash.startswith("$argon2id$")
     assert verify_password("LegacyPassword123", legacy_hash) is True
+    assert verify_password("WrongPassword123", legacy_hash) is False
+
+
+def test_legacy_scrypt_hash_is_still_verifiable():
+    legacy_hash = generate_password_hash("ScryptPassword123", method="scrypt")
+
+    assert legacy_hash.startswith("scrypt:")
+    assert verify_password("ScryptPassword123", legacy_hash) is True
     assert verify_password("WrongPassword123", legacy_hash) is False
 
 
@@ -39,7 +48,7 @@ def test_invalid_hashes_are_rejected(hashed):
 
 
 def test_access_and_refresh_tokens_have_distinct_types():
-    user_id = uuid.uuid4()
+    user_id = 123
 
     access_token = create_access_token(user_id)
     refresh_token = create_refresh_token(user_id)
@@ -54,21 +63,21 @@ def test_access_and_refresh_tokens_have_distinct_types():
 
 
 def test_access_token_is_rejected_by_refresh_decoder():
-    token = create_access_token(uuid.uuid4())
+    token = create_access_token(123)
 
     with pytest.raises(jwt.InvalidTokenError):
         decode_refresh_token(token)
 
 
 def test_refresh_token_is_rejected_by_access_decoder():
-    token = create_refresh_token(uuid.uuid4())
+    token = create_refresh_token(123)
 
     with pytest.raises(jwt.InvalidTokenError):
         decode_access_token(token)
 
 
 def test_tampered_token_is_rejected():
-    token = create_access_token(uuid.uuid4())
+    token = create_access_token(123)
 
     with pytest.raises(jwt.InvalidTokenError):
         decode_access_token(f"{token}tampered")
@@ -77,7 +86,7 @@ def test_tampered_token_is_rejected():
 def test_expired_token_is_rejected():
     now = datetime.now(UTC)
     payload = {
-        "sub": str(uuid.uuid4()),
+        "sub": "123",
         "iat": now - timedelta(hours=2),
         "nbf": now - timedelta(hours=2),
         "exp": now - timedelta(hours=1),

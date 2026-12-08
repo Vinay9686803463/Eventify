@@ -1,5 +1,4 @@
 from datetime import datetime
-from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -63,7 +62,7 @@ class RefreshTokenRequest(BaseModel):
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: UUID
+    id: int
     full_name: str
     email: EmailStr
     role: UserRole

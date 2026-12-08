@@ -9,7 +9,6 @@ os.environ["AUTH_RATE_LIMIT_ENABLED"] = "false"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["REFRESH_TOKEN_EXPIRE_DAYS"] = "7"
 os.environ["CORS_ORIGINS"] = ""
-os.environ["PASSWORD_HASH_METHOD"] = "scrypt"
 
 import pytest
 from fastapi.testclient import TestClient
