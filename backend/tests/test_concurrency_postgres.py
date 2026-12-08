@@ -1,4 +1,3 @@
-import os
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -70,7 +69,7 @@ def _init_temp_postgres() -> tuple[str, Path, subprocess.Popen]:
         proc.terminate()
         pytest.skip("temp postgres did not become ready")
 
-    url = f"postgresql+psycopg://postgres@/{ 'postgres'}?host={tmp}&port={port}"
+    url = f"postgresql+psycopg://postgres@/{'postgres'}?host={tmp}&port={port}"
     # SQLAlchemy URL with unix socket
     url = f"postgresql+psycopg://postgres@localhost/postgres?host={tmp}&port={port}"
     return url, tmp, proc
@@ -173,21 +172,17 @@ def test_concurrent_registrations_do_not_oversell(pg_env):
     engine, SessionLocal = pg_env
     event_id, ticket_type_id, emails = _seed(SessionLocal)
 
-    def make_client():
+    def override():
         db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
 
-        def override():
-            try:
-                yield db
-            finally:
-                db.close()
-
-        app.dependency_overrides[get_db] = override
-        return TestClient(app)
+    app.dependency_overrides[get_db] = override
 
     def attempt(email: str):
-        client = make_client()
-        try:
+        with TestClient(app) as client:
             headers = _login(client, email)
             r = client.post(
                 f"/api/v1/events/{event_id}/register",
@@ -195,11 +190,12 @@ def test_concurrent_registrations_do_not_oversell(pg_env):
                 headers=headers,
             )
             return r.status_code
-        finally:
-            app.dependency_overrides.clear()
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        results = list(pool.map(attempt, emails[:12]))
+    try:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            results = list(pool.map(attempt, emails[:12]))
+    finally:
+        app.dependency_overrides.clear()
 
     assert results.count(201) == 5
     assert all(code in (201, 409) for code in results)
@@ -217,7 +213,10 @@ def test_concurrent_registrations_do_not_oversell(pg_env):
                 select(Registration).where(
                     Registration.event_id == event_id,
                     Registration.status.in_(
-                        [RegistrationStatus.PENDING.value, RegistrationStatus.CONFIRMED.value]
+                        [
+                            RegistrationStatus.PENDING.value,
+                            RegistrationStatus.CONFIRMED.value,
+                        ]
                     ),
                 )
             )
