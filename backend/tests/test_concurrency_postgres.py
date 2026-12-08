@@ -1,0 +1,227 @@
+import os
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+import app.models  # noqa: F401
+from app.core.security import hash_password
+from app.db.base import Base
+from app.db.session import get_db
+from app.models.category import Category
+from app.models.event import Event, EventStatus
+from app.models.registration import TicketType
+from app.models.user import User, UserRole
+from main import app
+
+PG_BIN = Path("/usr/lib/postgresql/18/bin")
+
+
+def _init_temp_postgres() -> tuple[str, Path, subprocess.Popen]:
+    tmp = Path(tempfile.mkdtemp(prefix="eventify-pg-"))
+    data = tmp / "data"
+    initdb = subprocess.run(
+        [str(PG_BIN / "initdb"), "-D", str(data), "--auth=trust", "-U", "postgres"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if initdb.returncode != 0:
+        pytest.skip(f"initdb unavailable: {initdb.stderr[:200]}")
+
+    port = 55433
+    proc = subprocess.Popen(
+        [
+            str(PG_BIN / "postgres"),
+            "-D",
+            str(data),
+            "-k",
+            str(tmp),
+            "-p",
+            str(port),
+            "-h",
+            "",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    for _ in range(50):
+        try:
+            with psycopg.connect(
+                host=str(tmp), port=port, user="postgres", dbname="postgres"
+            ) as conn:
+                conn.execute("SELECT 1")
+            break
+        except Exception:
+            if proc.poll() is not None:
+                out = proc.stdout.read() if proc.stdout else ""
+                pytest.skip(f"temp postgres failed to start: {out[:200]}")
+            __import__("time").sleep(0.2)
+    else:
+        proc.terminate()
+        pytest.skip("temp postgres did not become ready")
+
+    url = f"postgresql+psycopg://postgres@/{ 'postgres'}?host={tmp}&port={port}"
+    # SQLAlchemy URL with unix socket
+    url = f"postgresql+psycopg://postgres@localhost/postgres?host={tmp}&port={port}"
+    return url, tmp, proc
+
+
+@pytest.fixture(scope="module")
+def pg_env():
+    if not (PG_BIN / "initdb").exists():
+        pytest.skip("PostgreSQL binaries not available")
+    url, tmp, proc = _init_temp_postgres()
+    engine = create_engine(url, pool_pre_ping=True)
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        yield engine, SessionLocal
+    finally:
+        engine.dispose()
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            proc.kill()
+        subprocess.run(["rm", "-rf", str(tmp)], check=False)
+
+
+def _seed(SessionLocal):
+    db = SessionLocal()
+    try:
+        org = User(
+            full_name="Organizer",
+            email="org@example.com",
+            password_hash=hash_password("StrongPassword123"),
+            role=UserRole.ORGANIZER.value,
+            is_active=True,
+        )
+        cat = Category(name="Tech", slug="tech", description="d", is_active=True)
+        db.add_all([org, cat])
+        db.commit()
+        db.refresh(org)
+        db.refresh(cat)
+        event = Event(
+            organizer_id=org.id,
+            category_id=cat.id,
+            title="Concurrent Event",
+            slug="concurrent-event",
+            status=EventStatus.PUBLISHED.value,
+            start_time=datetime.now(UTC) + timedelta(days=2),
+            end_time=datetime.now(UTC) + timedelta(days=2, hours=2),
+            registration_open_at=datetime.now(UTC) - timedelta(hours=1),
+            registration_close_at=datetime.now(UTC) + timedelta(days=1),
+            capacity=5,
+            available_seats=5,
+            is_free=True,
+            base_price=Decimal("0.00"),
+            currency="INR",
+            is_active=True,
+        )
+        db.add(event)
+        db.commit()
+        db.refresh(event)
+        tt = TicketType(
+            event_id=event.id,
+            name="Free",
+            price=Decimal("0.00"),
+            quantity=5,
+            is_active=True,
+        )
+        db.add(tt)
+        db.commit()
+        db.refresh(tt)
+        users = []
+        for i in range(20):
+            u = User(
+                full_name=f"User {i}",
+                email=f"user{i}@example.com",
+                password_hash=hash_password("StrongPassword123"),
+                role=UserRole.ATTENDEE.value,
+                is_active=True,
+            )
+            db.add(u)
+            users.append(u)
+        db.commit()
+        for u in users:
+            db.refresh(u)
+        return event.id, tt.id, [u.email for u in users]
+    finally:
+        db.close()
+
+
+def _login(client: TestClient, email: str) -> dict[str, str]:
+    resp = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "StrongPassword123"},
+    )
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def test_concurrent_registrations_do_not_oversell(pg_env):
+    engine, SessionLocal = pg_env
+    event_id, ticket_type_id, emails = _seed(SessionLocal)
+
+    def make_client():
+        db = SessionLocal()
+
+        def override():
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override
+        return TestClient(app)
+
+    def attempt(email: str):
+        client = make_client()
+        try:
+            headers = _login(client, email)
+            r = client.post(
+                f"/api/v1/events/{event_id}/register",
+                json={"ticket_type_id": ticket_type_id, "quantity": 1},
+                headers=headers,
+            )
+            return r.status_code
+        finally:
+            app.dependency_overrides.clear()
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(attempt, emails[:12]))
+
+    assert results.count(201) == 5
+    assert all(code in (201, 409) for code in results)
+
+    db = SessionLocal()
+    try:
+        event = db.get(Event, event_id)
+        assert event is not None
+        assert event.available_seats == 0
+        # no duplicate active registrations
+        from app.models.registration import Registration, RegistrationStatus
+
+        regs = list(
+            db.scalars(
+                select(Registration).where(
+                    Registration.event_id == event_id,
+                    Registration.status.in_(
+                        [RegistrationStatus.PENDING.value, RegistrationStatus.CONFIRMED.value]
+                    ),
+                )
+            )
+        )
+        assert len(regs) == 5
+    finally:
+        db.close()
