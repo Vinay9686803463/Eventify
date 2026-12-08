@@ -53,6 +53,23 @@ class Settings(BaseSettings):
         alias="REFRESH_TOKEN_EXPIRE_DAYS",
     )
 
+    qr_signing_secret: str | None = Field(
+        default=None,
+        alias="EVENTIFY_QR_SECRET",
+    )
+    qr_checkin_early_minutes: int = Field(
+        default=120,
+        ge=0,
+        le=24 * 60,
+        alias="QR_CHECKIN_EARLY_MINUTES",
+    )
+    qr_checkin_late_minutes: int = Field(
+        default=180,
+        ge=0,
+        le=7 * 24 * 60,
+        alias="QR_CHECKIN_LATE_MINUTES",
+    )
+
     frontend_url: str = Field(
         default="http://localhost:5173",
         alias="FRONTEND_URL",

@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.health import router as health_router
+from app.routes.attendance import router as attendance_router
 from app.routes.auth import router as auth_router
 from app.routes.categories import router as categories_router
 from app.routes.events import router as events_router
@@ -19,5 +20,6 @@ api_router.include_router(events_router)
 api_router.include_router(registrations_router)
 api_router.include_router(tickets_router)
 api_router.include_router(organizer_router)
+api_router.include_router(attendance_router)
 
 __all__ = ["api_router"]

@@ -95,6 +95,105 @@ def _active_registration_for_user(
     )
 
 
+def _notify_waitlist_promotion(
+    *, user_id: int, event_id: int, registration_id: int
+) -> None:
+    # Hook for future email/push notification integration.
+    return None
+
+
+def promote_waitlist(db: Session, *, event_id: int) -> int:
+    """Promote oldest waiting users into registrations when seats free.
+
+    FIFO by joined_at. Idempotent/safe to call repeatedly. Caller controls commit.
+    """
+    event = db.execute(
+        select(Event).where(Event.id == event_id).with_for_update()
+    ).scalar_one_or_none()
+    if (
+        event is None
+        or event.status != EventStatus.PUBLISHED.value
+        or not event.is_active
+    ):
+        return 0
+    now = _utcnow()
+    if not _is_registration_open(event, now):
+        return 0
+
+    promoted = 0
+    entries = list(
+        db.scalars(
+            select(WaitlistEntry)
+            .where(
+                WaitlistEntry.event_id == event_id,
+                WaitlistEntry.status == WaitlistStatus.WAITING.value,
+            )
+            .order_by(WaitlistEntry.joined_at.asc(), WaitlistEntry.id.asc())
+        )
+    )
+    for entry in entries:
+        if event.available_seats <= 0:
+            break
+        existing = _active_registration_for_user(db, entry.user_id, event.id)
+        if existing:
+            entry.status = WaitlistStatus.PROMOTED.value
+            entry.notified_at = now
+            continue
+        # Only promote when a no-ticket-type flow is possible (simple/free default).
+        has_types = db.scalar(
+            select(TicketType.id).where(
+                TicketType.event_id == event.id, TicketType.is_active.is_(True)
+            )
+        )
+        if has_types:
+            # Cannot safely auto-pick a paid ticket type;
+            # mark notified for manual action.
+            if entry.notified_at is None:
+                entry.notified_at = now
+            continue
+        if event.available_seats < 1:
+            break
+        seat_result = db.execute(
+            update(Event)
+            .where(Event.id == event.id, Event.available_seats >= 1)
+            .values(available_seats=Event.available_seats - 1)
+        )
+        if seat_result.rowcount != 1:
+            db.refresh(event)
+            continue
+        total_amount = Decimal(event.base_price).quantize(Decimal("0.01"))
+        is_paid = total_amount > Decimal("0.00")
+        reg = Registration(
+            user_id=entry.user_id,
+            event_id=event.id,
+            ticket_type_id=None,
+            registration_number=_generate_registration_number(),
+            status=RegistrationStatus.PENDING.value
+            if is_paid
+            else RegistrationStatus.CONFIRMED.value,
+            quantity=1,
+            total_amount=total_amount,
+            registered_at=now,
+            expires_at=(now + timedelta(minutes=PAID_RESERVATION_MINUTES))
+            if is_paid
+            else None,
+        )
+        db.add(reg)
+        db.flush()
+        if reg.status == RegistrationStatus.CONFIRMED.value:
+            _issue_tickets_for_registration(db, reg)
+        entry.status = WaitlistStatus.PROMOTED.value
+        entry.notified_at = now
+        _notify_waitlist_promotion(
+            user_id=entry.user_id, event_id=event.id, registration_id=reg.id
+        )
+        promoted += 1
+        db.refresh(event)
+    if promoted or entries:
+        db.flush()
+    return promoted
+
+
 def expire_stale_pending_registrations(
     db: Session, *, event_id: int | None = None
 ) -> int:
@@ -112,17 +211,21 @@ def expire_stale_pending_registrations(
         stmt = stmt.where(Registration.event_id == event_id)
     rows = db.scalars(stmt).all()
     count = 0
+    affected_event_ids: set[int] = set()
     for reg in rows:
         event = db.get(Event, reg.event_id)
         if event is not None:
             event.available_seats = min(
                 event.capacity, event.available_seats + reg.quantity
             )
+            affected_event_ids.add(event.id)
         reg.status = RegistrationStatus.EXPIRED.value
         reg.updated_at = now
         count += 1
     if count:
         db.flush()
+        for eid in affected_event_ids:
+            promote_waitlist(db, event_id=eid)
     return count
 
 
@@ -527,6 +630,8 @@ def cancel_registration(
     event.available_seats = min(event.capacity, event.available_seats + reg.quantity)
     for ticket in reg.tickets:
         ticket.status = TicketStatus.VOID.value
+    db.flush()
+    promote_waitlist(db, event_id=event.id)
     db.commit()
     db.refresh(reg)
     return reg

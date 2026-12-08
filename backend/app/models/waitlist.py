@@ -10,6 +10,7 @@ from app.db.base import Base
 class WaitlistStatus(StrEnum):
     WAITING = "waiting"
     NOTIFIED = "notified"
+    PROMOTED = "promoted"
     CONVERTED = "converted"
     CANCELLED = "cancelled"
 
