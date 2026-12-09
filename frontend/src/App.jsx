@@ -1,30 +1,41 @@
-import { useEffect } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { Container } from './styles';
+import { useEffect, useState } from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
+import HomePage from './pages/public/HomePage';
+import EventsPage from './pages/public/EventsPage';
+import EventDetailsPage from './pages/public/EventDetailsPage';
+import LoginPage from './pages/auth/LoginPage';
+import RegisterPage from './pages/auth/RegisterPage';
+import { useAuth } from './context/AuthContext';
 
 function App() {
-  const navigate = useNavigate();
-  const location = useLocation();
+  const { user, isLoading } = useAuth();
   
-  // Remove default Vite behavior - no counter, no hero logos
-  useEffect(() => {
-    // Prevent default Vite HMR from showing the app counter
-    const preventCounter = () => false;
-    
-    // Store original replaceState
-    const originalPush = history.pushState;
-    history.pushState = function(state) {
-      return originalPush.call(this, state);
-    };
-  }, []);
+  if (isLoading) {
+    return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+  }
   
+  // If user is authenticated, redirect based on role
+  if (user) {
+    if (user.role === 'admin') {
+      return <Navigate to="/admin" replace />;
+    } else if (user.role === 'organizer') {
+      return <Navigate to="/organizer" replace />;
+    } else {
+      return <Navigate to="/attendee" replace />;
+    }
+  }
+  
+  // If not authenticated, show public routes
   return (
-    <>
-      {/* Skip link for accessibility */}
-      <a className="skip-link" href="#main-content">Skip to main content</a>
-      
-      <Routes />
-    </>
+    <div className="min-h-screen bg-background">
+      <Routes>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/explore" element={<EventsPage />} />
+        <Route path="/event/:slug" element={<EventDetailsPage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+      </Routes>
+    </div>
   );
 }
 

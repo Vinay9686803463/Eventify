@@ -1,5 +1,5 @@
 import EventsList from '../../components/Events/EventsList';
-import { Container } from '../../styles';
+
 
 const EventsPage = () => {
   return (

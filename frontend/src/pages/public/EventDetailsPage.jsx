@@ -1,7 +1,7 @@
 import { useParams, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { Container } from '../../styles';
+
 import { 
   Loader2, 
   AlertCircle, 
