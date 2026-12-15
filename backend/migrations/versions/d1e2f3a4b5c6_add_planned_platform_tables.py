@@ -44,10 +44,9 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("user_id", name="uq_organizers_user_id"),
     )
     op.create_index(
-        op.f("ix_organizers_user_id"), "organizers", ["user_id"], unique=False
+        op.f("ix_organizers_user_id"), "organizers", ["user_id"], unique=True
     )
 
     op.create_table(
