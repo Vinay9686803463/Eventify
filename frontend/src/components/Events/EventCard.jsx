@@ -8,7 +8,7 @@ const EventCard = ({ event }) => {
   const date = event.start_date || event.date || 'Date TBA'
   const location = event.location || event.venue_name || 'Location TBA'
   const category = event.category_name || event.category || 'Event'
-  const image = event.banner_url || event.image_url || event.image || 'https://images.unsplash.com/photo-1501281668745-f7f57925c3b4?auto=format&fit=crop&w=1200&q=60'
+  const image = event.banner_url || event.image_url || event.image || '/images/hero-concert.jpg'
 
   return (
     <Link
@@ -20,7 +20,7 @@ const EventCard = ({ event }) => {
           src={image}
           alt={title}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-          onError={(e) => { e.currentTarget.src = 'https://images.unsplash.com/photo-1501281668745-f7f57925c3b4?auto=format&fit=crop&w=1200&q=60' }}
+          onError={(e) => { e.currentTarget.src = '/images/hero-concert.jpg' }}
         />
         <div className="absolute top-3 left-3">
           <span className="text-xs font-medium bg-black/60 backdrop-blur text-white px-2 py-1 rounded">{category}</span>

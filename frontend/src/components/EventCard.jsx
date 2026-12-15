@@ -7,8 +7,8 @@ export default function EventCard({ event, onToggleFavorite, isFavorite = false 
   const category = event.category?.name || event.category_name || 'Event'
   const image = getEventImage(event)
   const location = getEventLocation(event)
-  const date = formatEventDate(event.start_date || event.date)
-  const time = formatEventTime(event.start_date, event.end_date)
+  const date = formatEventDate(event.start_datetime || event.start_date || event.date)
+  const time = formatEventTime(event.start_datetime || event.start_date, event.end_datetime || event.end_date)
   const price = formatPrice(event)
   const id = event.id ?? event.slug
 

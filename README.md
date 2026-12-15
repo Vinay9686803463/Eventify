@@ -92,7 +92,7 @@ Design notes:
 
 ## Getting started (Linux)
 
-Prerequisites: Python 3.12+, Node.js 20+, access to a PostgreSQL database (Neon recommended).
+Prerequisites: Python 3.12+, Node.js `^20.19.0 || >=22.12.0` (required by Vite 8), access to a PostgreSQL database (Neon recommended).
 
 ```bash
 git clone <your-fork-url> && cd Eventify

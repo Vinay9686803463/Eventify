@@ -180,10 +180,20 @@ def admin_update_user(db: Session, *, actor: User, target_id: int, data) -> User
         )
     )
     if demotes_admin:
+        # Lock all active-admin rows before counting so two concurrent
+        # demotions cannot both pass the check and leave zero admins.
+        # (PostgreSQL honors FOR UPDATE; SQLite test DB ignores it.)
         from sqlalchemy import func
         from sqlalchemy import select as _select
 
-        active_admins = (
+        locked_admin_ids = list(
+            db.scalars(
+                _select(User.id)
+                .where(User.role == UserRole.ADMIN.value, User.is_active.is_(True))
+                .with_for_update()
+            )
+        )
+        active_admins = len(locked_admin_ids) or (
             db.scalar(
                 _select(func.count())
                 .select_from(User)
