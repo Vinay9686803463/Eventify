@@ -33,7 +33,7 @@ def test_profile_update_and_password_change(client, register):
         },
         headers=headers,
     )
-    assert resp.status_code == 401, resp.text
+    assert resp.status_code == 400, resp.text
     assert (
         client.post(
             "/api/v1/auth/login",

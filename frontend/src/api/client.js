@@ -55,7 +55,7 @@ api.interceptors.response.use(
   async (error) => {
     const config = error?.config;
     const url = config?.url || '';
-    const isAuthEndpoint = url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/register');
+    const isAuthEndpoint = ['/auth/login', '/auth/refresh', '/auth/register', '/auth/change-password', '/auth/forgot-password', '/auth/reset-password'].some((p) => url.includes(p));
     if (error?.response?.status === 401 && config && !config._retried && !isAuthEndpoint) {
       const newToken = await refreshAccessToken();
       if (newToken) {

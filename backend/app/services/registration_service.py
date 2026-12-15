@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import token_hex
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.exceptions import AppError
@@ -542,19 +543,57 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
     )
     expires_at = now + timedelta(minutes=PAID_RESERVATION_MINUTES) if is_paid else None
 
-    registration = Registration(
-        user_id=user.id,
-        event_id=event.id,
-        ticket_type_id=ticket_type.id if ticket_type else None,
-        registration_number=_generate_registration_number(),
-        status=status,
-        quantity=data.quantity,
-        total_amount=total_amount,
-        registered_at=now,
-        expires_at=expires_at,
+    # Reuse a cancelled/expired registration row if one exists: the
+    # (user_id, event_id) unique constraint means a fresh INSERT would
+    # violate it and surface as a 500. Reactivation preserves the row
+    # (and its history) while issuing a new booking reference; void
+    # tickets from the previous booking are discarded.
+    reusable = db.scalar(
+        select(Registration).where(
+            Registration.user_id == user.id,
+            Registration.event_id == event.id,
+            Registration.status.in_(
+                [
+                    RegistrationStatus.CANCELLED.value,
+                    RegistrationStatus.EXPIRED.value,
+                ]
+            ),
+        )
     )
-    db.add(registration)
-    db.flush()
+    if reusable is not None:
+        registration = reusable
+        registration.ticket_type_id = ticket_type.id if ticket_type else None
+        registration.registration_number = _generate_registration_number()
+        registration.status = status
+        registration.quantity = data.quantity
+        registration.total_amount = total_amount
+        registration.registered_at = now
+        registration.cancelled_at = None
+        registration.expires_at = expires_at
+        registration.updated_at = now
+        db.execute(delete(Ticket).where(Ticket.registration_id == registration.id))
+    else:
+        registration = Registration(
+            user_id=user.id,
+            event_id=event.id,
+            ticket_type_id=ticket_type.id if ticket_type else None,
+            registration_number=_generate_registration_number(),
+            status=status,
+            quantity=data.quantity,
+            total_amount=total_amount,
+            registered_at=now,
+            expires_at=expires_at,
+        )
+        db.add(registration)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise AppError(
+            "User is already registered for this event",
+            status_code=409,
+            code="conflict",
+        ) from exc
 
     if status == RegistrationStatus.CONFIRMED.value:
         _issue_tickets_for_registration(db, registration)

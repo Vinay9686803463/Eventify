@@ -56,7 +56,7 @@ function downloadIcs(event) {
 
 function Stars({ value }) {
   return (
-    <span aria-label={`Rated ${value} out of 5`} style={{ display: 'inline-flex', gap: 2 }}>
+    <span role="img" aria-label={`Rated ${value} out of 5`} style={{ display: 'inline-flex', gap: 2 }}>
       {[1, 2, 3, 4, 5].map((s) => (
         <Star key={s} size={15} color={s <= Math.round(value) ? '#D97706' : '#CBD5E1'} fill={s <= Math.round(value) ? '#D97706' : 'none'} />
       ))}
@@ -517,7 +517,7 @@ export default function EventDetailsPage() {
                       >
                         <span>
                           <span style={{ display: 'block', fontWeight: 600, fontSize: 15 }}>{t.name}</span>
-                          {t.description && <span style={{ display: 'block', fontSize: 13, color: 'var(--text-muted)', marginTop: 2 }}>{t.description}</span>}
+                          {t.description && <span style={{ display: 'block', fontSize: 13, color: '#4B5563', marginTop: 2 }}>{t.description}</span>}
                         </span>
                         <span style={{ fontWeight: 700, color: unitPrice && Number(t.price) === 0 ? '#059669' : 'var(--text)', whiteSpace: 'nowrap' }}>
                           {inr(t.price)}

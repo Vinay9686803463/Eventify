@@ -8,6 +8,7 @@ from app.core.security import (
     decode_refresh_token,
     get_dummy_hash,
     hash_password,
+    refresh_fingerprint,
     verify_password,
 )
 from app.models.user import User, UserRole
@@ -71,13 +72,24 @@ def get_user_from_refresh_token(
     if user is None or not user.is_active:
         return None
 
+    # Tokens issued before fingerprint binding (no pwf) and tokens from
+    # before a password change are both rejected (fail closed).
+    import hmac as _hmac
+
+    expected = refresh_fingerprint(user.password_hash)
+    if not _hmac.compare_digest(str(payload.get("pwf", "")), expected):
+        return None
+
     return user
 
 
 def issue_token_pair(user: User) -> dict:
     return {
-        "access_token": create_access_token(user.id),
-        "refresh_token": create_refresh_token(user.id),
+        "access_token": create_access_token(
+            user.id,
+            {"role": user.role, "email": user.email, "full_name": user.full_name},
+        ),
+        "refresh_token": create_refresh_token(user.id, user.password_hash),
         "token_type": "bearer",
         "expires_in": settings.access_token_expire_seconds,
     }
@@ -111,8 +123,11 @@ def change_password(db: Session, user: User, data) -> User:
     from fastapi import HTTPException, status
 
     if not verify_password(data.current_password, user.password_hash):
+        # 400 (not 401): the session is valid; the supplied current
+        # password is simply wrong. A 401 here would make clients treat
+        # it as session expiry and discard valid tokens.
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect",
         )
     user.password_hash = hash_password(data.new_password)

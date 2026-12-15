@@ -258,3 +258,95 @@ def test_expired_pending_reservation_releases_seats(client, db_session, register
     _ = Decimal
     _ = Notification
     _ = select
+
+
+def test_refresh_token_invalidated_after_password_change(client, db_session, register):
+    register(email="refreshme@example.com")
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "refreshme@example.com", "password": "StrongPassword123"},
+    )
+    assert login.status_code == 200, login.text
+    refresh_token = login.json()["refresh_token"]
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "current_password": "StrongPassword123",
+            "new_password": "ChangedPass123",
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    # The pre-change refresh token no longer works.
+    resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+    assert resp.status_code == 401, resp.text
+
+
+def test_expired_password_reset_token_rejected(client, db_session, register):
+    register(email="expired@example.com")
+    user = get_user_by_email(db_session, "expired@example.com")
+    token = create_password_reset_token(user, expires_minutes=-1)
+    resp = client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": token, "new_password": "WhateverPass123"},
+    )
+    assert resp.status_code == 400, resp.text
+
+
+def test_reregister_after_failed_payment_and_cancel(client, db_session, register):
+    org, event, tt, buyer_h, org_h = _paid_setup(client, db_session, register)
+
+    reg = _book_and_confirm_pending(client, event, tt, buyer_h)
+    # Fail the payment -> cancelled, seats released.
+    resp = client.post(
+        f"/api/v1/registrations/{reg['id']}/payment-demo",
+        json={"outcome": "failed"},
+        headers=buyer_h,
+    )
+    assert resp.status_code == 200 and resp.json()["status"] == "cancelled"
+
+    # Re-registering the same event must succeed (not 500 on the unique
+    # user+event constraint) and issue a single live ticket set on confirm.
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=buyer_h,
+    )
+    assert resp.status_code == 201, resp.text
+    reg2 = resp.json()
+    assert reg2["id"] == reg["id"]  # row reactivated, no duplicate
+
+    resp = client.post(
+        f"/api/v1/registrations/{reg2['id']}/payment-demo",
+        json={"outcome": "success"},
+        headers=buyer_h,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "confirmed"
+    assert len(resp.json()["tickets"]) == 1
+
+    # Cancel then register a third time (free path through same event is
+    # paid here, so confirm again after cancel).
+    client.post(f"/api/v1/registrations/{reg2['id']}/cancel", headers=buyer_h)
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=buyer_h,
+    )
+    assert resp.status_code == 201, resp.text
+
+
+def _book_and_confirm_pending(client, event, tt, headers):
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()

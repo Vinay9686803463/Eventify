@@ -5,6 +5,8 @@ continue to verify, and the Werkzeug ``scrypt``/``pbkdf2`` hashes created by
 earlier versions of the project remain accepted so no account is locked out.
 """
 
+import hashlib
+import hmac
 import logging
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -95,20 +97,44 @@ def _create_token(
     )
 
 
-def create_access_token(user_id: int | str) -> str:
-    return _create_token(
+def create_access_token(user_id: int | str, claims: dict | None = None) -> str:
+    token = _create_token(
         user_id,
         "access",
         timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
+    if not claims:
+        return token
+    payload = decode_token(token, expected_type="access")
+    payload.update(claims)
+    return jwt.encode(payload, settings.eventify_jwt_secret, algorithm=ALGORITHM)
 
 
-def create_refresh_token(user_id: int | str) -> str:
-    return _create_token(
+def refresh_fingerprint(password_hash: str) -> str:
+    """Bind a refresh token to the user's current password hash.
+
+    Changing the password changes the fingerprint, which invalidates all
+    previously issued refresh tokens (stateless revocation).
+    """
+    digest = hmac.new(
+        settings.eventify_jwt_secret.encode(),
+        f"refresh:{password_hash}".encode(),
+        hashlib.sha256,
+    )
+    return digest.hexdigest()[:32]
+
+
+def create_refresh_token(user_id: int | str, password_hash: str | None = None) -> str:
+    token = _create_token(
         user_id,
         "refresh",
         timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
     )
+    if password_hash is None:
+        return token
+    payload = decode_token(token, expected_type="refresh")
+    payload["pwf"] = refresh_fingerprint(password_hash)
+    return jwt.encode(payload, settings.eventify_jwt_secret, algorithm=ALGORITHM)
 
 
 def decode_token(

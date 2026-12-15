@@ -30,8 +30,10 @@ export default function LoginPage() {
     }
     setLoading(true)
     try {
-      await login({ email: email.trim(), password })
-      navigate(from || '/', { replace: true })
+      const result = await login({ email: email.trim(), password })
+      const role = result?.user?.role || result?.role
+      const roleHome = role === 'admin' ? '/admin' : role === 'organizer' ? '/organizer' : '/attendee'
+      navigate(from || roleHome, { replace: true })
     } catch (err) {
       const msg = err?.response?.data?.detail || err?.message || 'Unable to sign in. Please check your credentials.'
       setError(typeof msg === 'string' ? msg : 'Unable to sign in. Please check your credentials.')

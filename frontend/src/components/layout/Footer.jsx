@@ -71,7 +71,7 @@ export default function Footer() {
           </div>
 
           <div className="footer-col">
-            <h4>Platform</h4>
+            <h2>Platform</h2>
             <ul>
               {footerLinks.platform.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
               {accountLinks.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
@@ -79,14 +79,14 @@ export default function Footer() {
           </div>
 
           <div className="footer-col">
-            <h4>Categories</h4>
+            <h2>Categories</h2>
             <ul>
               {footerLinks.categories.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
             </ul>
           </div>
 
           <div className="footer-col">
-            <h4>For Organizers</h4>
+            <h2>For Organizers</h2>
             <ul>
               {footerLinks.organizers.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
             </ul>

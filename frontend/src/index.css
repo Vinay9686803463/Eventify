@@ -579,7 +579,7 @@ table {
   background: var(--lavender);
   transform: translateY(-1px);
 }
-.footer-col h4 {
+.footer-col h2 {
   font-size: 15px;
   font-weight: 700;
   margin-bottom: 18px;

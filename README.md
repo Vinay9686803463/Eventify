@@ -167,7 +167,7 @@ Backend tests run against an isolated in-memory SQLite database (`backend/tests/
 
 ## Screenshots
 
-_Screenshots coming soon — capture the homepage hero, an event detail/booking card, the organizer QR scanner, and the admin dashboard at 1440px and add them under `docs/screenshots/`._
+Screenshots captured during authenticated browser testing live in [`docs/screenshots/`](docs/screenshots/): homepage (desktop + mobile), explore, event details, checkout, booking confirmation, and the attendee/organizer/admin dashboards. (Test data only — no real credentials or usable QR tokens are shown.)
 
 ## Known limitations
 

@@ -175,7 +175,29 @@ pixel-perfect verification at every width **requires manual verification**.
   (`frontend/e2e/browser-smoke.mjs`) — 7 checks (home ×2 viewports, explore,
   event detail, login, register, forgot-password): **zero console errors,
   zero failed requests, no horizontal overflow** at 1440px and 390px after
-  fixes below; screenshots captured. The smoke caught two real bugs:
+  fixes below; screenshots captured.
+- Authenticated browser tests (`frontend/e2e/authenticated.spec.mjs`) against
+  an **isolated** PostgreSQL + backend (:8001) + production-preview frontend
+  (:5174): **62/62 checks passed** across attendee (register/login/refresh/
+  restore, search, price range, Load More, favorites, free + paid booking,
+  failed/successful demo payments, confirmation, receipt + QR downloads, ICS,
+  reviews, dashboard sections, cancellation, notifications, profile,
+  password change), organizer (create/publish/ticket types, registrations,
+  CSV export, QR image-upload decode of a generated fixture, verify,
+  explicit-confirmation check-in, duplicate rejection, manual check-in,
+  analytics) and admin (search/pagination, role changes, payments filters +
+  revenue, categories, feature toggle, attendance CSV, analytics, settings),
+  plus responsive overflow checks at 1920/1440/1024/768/390/360px.
+  Screenshots: `docs/screenshots/` (home, explore, event details, checkout,
+  confirmation, all three dashboards, mobile home). Bugs found & fixed via
+  this testing: re-registration after failed/cancelled booking returned 500
+  (unique constraint) — now reactivates the row; wrong-current-password
+  returned 401 causing the refresh interceptor to discard the session —
+  now 400 + interceptor exclusion; organizer/admin login landed on the
+  homepage instead of their portal — role-based post-login redirect
+  (plus role/email/name JWT claims); access-token-absent session restore
+  via refresh token; refresh tokens now fingerprint-bound (password change
+  invalidates them). The smoke caught two earlier bugs:
   (1) `/register` crashed (malformed route nesting from the forgot/reset
   insertion — fixed in `App.jsx`); (2) CORS rejected the `127.0.0.1:5173`
   loopback origin (fixed with a dev-only loopback alias in

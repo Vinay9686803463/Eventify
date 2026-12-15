@@ -48,8 +48,29 @@ export const AuthProvider = ({ children }) => {
   const isLoading = false
 
   useEffect(() => {
-    // Best-effort hydrate profile when a token exists.
-    if (!initial.token) return
+    // Session restore: if the access token is missing/expired but a
+    // refresh token survives, exchange it for a fresh pair first.
+    if (!initial.token) {
+      const storedRefresh = (() => { try { return localStorage.getItem('refresh_token') } catch { return null } })()
+      if (storedRefresh) {
+        let cancelled = false
+        authApi.refresh({ refresh_token: storedRefresh })
+          .then((res) => {
+            const data = res?.data || {}
+            if (!data.access_token || cancelled) return
+            try {
+              localStorage.setItem('token', data.access_token)
+              if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
+            } catch { /* ignore */ }
+            setToken(data.access_token)
+            const decoded = decodeToken(data.access_token)
+            if (decoded) setUser(decoded)
+          })
+          .catch(() => { /* refresh failed: remain logged out */ })
+        return () => { cancelled = true }
+      }
+      return
+    }
     let cancelled = false
     api.get('/auth/me')
       .then((res) => {
@@ -93,7 +114,7 @@ export const AuthProvider = ({ children }) => {
     } catch {
       // ignore profile hydration failure
     }
-    return data
+    return { ...data, user: nextUser }
   }, [])
 
   const logout = useCallback(() => {

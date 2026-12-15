@@ -321,7 +321,7 @@ export default function ExplorePage() {
         <div className="explore-layout">
           <aside className="filters-panel">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 18 }}>
-              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}><SlidersHorizontal size={18} /> Filters</h3>
+              <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 16 }}><SlidersHorizontal size={18} /> Filters</h2>
               {hasFilters && <button type="button" onClick={clearFilters} style={{ fontSize: 13, color: 'var(--primary)', fontWeight: 600 }}>Clear</button>}
             </div>
             <FiltersForm
