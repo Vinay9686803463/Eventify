@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams, Link } from 'react-router-dom'
 import { Search, MapPin, SlidersHorizontal, X } from 'lucide-react'
-import { eventsApi } from '../../api/client'
+import { eventsApi, categoriesApi } from '../../api/client'
 import EventCard from '../../components/EventCard'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
@@ -123,10 +123,20 @@ export default function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(null)
   const [favorites, setFavorites] = useState({})
+  const [categories, setCategories] = useState([])
+  const showCategories = searchParams.get('view') === 'categories'
 
   const paramsKey = searchParams.toString()
+
+  useEffect(() => {
+    let mounted = true
+    categoriesApi.list()
+      .then((res) => { if (mounted) setCategories(Array.isArray(res?.data) ? res.data : []) })
+      .catch(() => { /* categories are optional; filters still work */ })
+    return () => { mounted = false }
+  }, [])
 
   useEffect(() => {
     let mounted = true
@@ -134,9 +144,19 @@ export default function ExplorePage() {
       setLoading(true)
       setError('')
       try {
-        const params = { status: 'published' }
+        const params = {}
         const query = searchParams.get('q')
-        if (query) params.search = query
+        const city = searchParams.get('city')
+        const category = searchParams.get('category')
+        const type = searchParams.get('type')
+        const sort = searchParams.get('sort')
+        if (query) params.q = query
+        if (city) params.city = city
+        if (category) params.category = category
+        if (type === 'free') params.max_price = 0
+        if (sort === 'date') { params.sort_by = 'start_datetime'; params.sort_order = 'asc' }
+        if (sort === 'price-low') { params.sort_by = 'ticket_price'; params.sort_order = 'asc' }
+        if (sort === 'price-high') { params.sort_by = 'ticket_price'; params.sort_order = 'desc' }
         const res = await eventsApi.list(params)
         const list = normalizeList(res?.data).map(normalizeEvent).filter((e) => e && e.title)
         if (mounted) setEvents(list)
@@ -144,7 +164,18 @@ export default function ExplorePage() {
         console.warn('Events load failed:', err?.message || err)
         if (mounted) {
           setEvents([])
-          setError('Could not load events from the server. Please make sure the backend is running.')
+          const status = err?.response?.status
+          const code = err?.response?.data?.code
+          if (!err?.response) {
+            setError({ type: 'network', message: 'Network error. Please check your connection and make sure the backend is running.' })
+          } else if (status === 503 && code === 'database_schema_not_ready') {
+            setError({ type: 'schema', message: 'The database schema is not ready yet. Pending migrations need to be applied on the backend before events can be loaded.' })
+          } else if (status >= 500) {
+            setError({ type: 'server', message: 'The server encountered an internal error while loading events. Please try again.' })
+          } else {
+            const detail = err?.response?.data?.detail
+            setError({ type: 'request', message: typeof detail === 'string' ? detail : 'Could not load events. Please try again.' })
+          }
         }
       } finally {
         if (mounted) setLoading(false)
@@ -187,8 +218,20 @@ export default function ExplorePage() {
     setSearchParams(next)
   }
 
-  const clearFilters = () => setSearchParams(new URLSearchParams())
+  const clearFilters = () => {
+    const next = new URLSearchParams()
+    if (searchParams.get('view') === 'categories') next.set('view', 'categories')
+    setSearchParams(next)
+  }
+  const selectCategory = (slug) => {
+    const next = new URLSearchParams(searchParams)
+    if (slug) next.set('category', slug)
+    else next.delete('category')
+    next.delete('view')
+    setSearchParams(next)
+  }
   const hasFilters = !!(searchParams.get('q') || searchParams.get('city') || searchParams.get('category') || searchParams.get('date') || searchParams.get('type'))
+  const activeCategory = searchParams.get('category') || ''
   const toggleFavorite = (event) => setFavorites((p) => ({ ...p, [event.id]: !p[event.id] }))
 
   return (
@@ -199,6 +242,33 @@ export default function ExplorePage() {
           <h1 className="section-title">Explore Events</h1>
           <p className="section-subtitle">Find concerts, conferences, workshops, and more — all in one place.</p>
         </div>
+
+        <div style={{ display: 'flex', gap: 10, marginBottom: 20, flexWrap: 'wrap' }}>
+          <button type="button" className={`btn ${!showCategories ? 'btn-primary' : 'btn-outline'}`} onClick={() => { const n = new URLSearchParams(searchParams); n.delete('view'); setSearchParams(n) }}>Events</button>
+          <button type="button" className={`btn ${showCategories ? 'btn-primary' : 'btn-outline'}`} onClick={() => { const n = new URLSearchParams(searchParams); n.set('view','categories'); setSearchParams(n) }}>Browse categories</button>
+          {activeCategory && <span className="badge badge-purple" style={{ alignSelf: 'center' }}>Category: {activeCategory}</span>}
+        </div>
+
+        {showCategories && (
+          <div className="card" style={{ padding: 20, marginBottom: 24 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0, fontSize: 20 }}>Browse by category</h2>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => selectCategory('')}>All categories</button>
+            </div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {(categories.length ? categories : CATEGORY_OPTIONS.filter(o => o.value).map(o => ({ name: o.label, slug: o.value }))).map((c) => {
+                const slug = c.slug || c.name?.toLowerCase().replace(/\s+/g,'-')
+                const active = activeCategory === slug
+                return (
+                  <button key={slug} type="button" className={`btn ${active ? 'btn-primary' : 'btn-outline'} btn-sm`} onClick={() => selectCategory(slug)}>
+                    {c.name}
+                  </button>
+                )
+              })}
+            </div>
+            {categories.length === 0 && <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>Showing default categories. Live categories will appear here when the API is available.</p>}
+          </div>
+        )}
 
         <div className="explore-layout">
           <aside className="filters-panel">
@@ -229,7 +299,11 @@ export default function ExplorePage() {
             {loading ? (
               <EventsGridSkeleton count={6} />
             ) : error ? (
-              <ErrorState title="Couldn't load events" message={error} onRetry={() => setSearchParams(new URLSearchParams(searchParams))} />
+              <ErrorState
+                title={error.type === 'schema' ? 'Database setup required' : error.type === 'network' ? 'Connection problem' : "Couldn't load events"}
+                message={error.message}
+                onRetry={() => setSearchParams(new URLSearchParams(searchParams))}
+              />
             ) : filtered.length === 0 ? (
               <EmptyState
                 title={hasFilters ? 'No events match your filters' : 'No events published yet'}

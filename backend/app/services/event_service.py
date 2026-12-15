@@ -175,6 +175,11 @@ def _filter_conditions(
     if filters.category_id is not None:
         conditions.append(Event.category_id == filters.category_id)
 
+    if filters.category:
+        conditions.append(
+            Event.category.has(func.lower(Category.slug) == filters.category.lower())
+        )
+
     if filters.city:
         conditions.append(
             Event.venue.has(func.lower(Venue.city) == filters.city.lower())

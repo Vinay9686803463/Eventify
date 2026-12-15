@@ -7,7 +7,10 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import ProgrammingError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.core.db_errors import is_schema_not_ready_error
 
 logger = logging.getLogger(__name__)
 
@@ -110,11 +113,52 @@ def register_exception_handlers(app: FastAPI) -> None:
             headers=exc.headers,
         )
 
+    @app.exception_handler(ProgrammingError)
+    async def handle_db_programming_error(
+        request: Request,
+        exc: ProgrammingError,
+    ) -> JSONResponse:
+        # Missing tables/columns usually means migrations have not been applied.
+        if is_schema_not_ready_error(exc):
+            logger.error(
+                "Database schema not ready for %s %s (unapplied migrations or missing tables)",
+                request.method,
+                request.url.path,
+            )
+            return _error_response(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Database schema is not ready. Apply pending migrations and try again.",
+                "database_schema_not_ready",
+            )
+
+        logger.exception(
+            "Database programming error on %s %s",
+            request.method,
+            request.url.path,
+        )
+        return _error_response(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Internal server error",
+            "internal_error",
+        )
+
     @app.exception_handler(Exception)
     async def handle_unexpected_error(
         request: Request,
         exc: Exception,
     ) -> JSONResponse:
+        if is_schema_not_ready_error(exc):
+            logger.error(
+                "Database schema not ready for %s %s",
+                request.method,
+                request.url.path,
+            )
+            return _error_response(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Database schema is not ready. Apply pending migrations and try again.",
+                "database_schema_not_ready",
+            )
+
         logger.exception(
             "Unhandled error on %s %s",
             request.method,

@@ -36,6 +36,7 @@ class EventFilters(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
     category_id: int | None = Field(default=None, gt=0)
+    category: str | None = Field(default=None, max_length=140)
     city: str | None = Field(default=None, max_length=100)
     event_type: EventType | None = None
     date_from: date | None = None

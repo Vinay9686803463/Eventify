@@ -57,6 +57,10 @@ export const eventsApi = {
   availability: (id) => api.get(`/events/${id}/availability`),
 };
 
+export const categoriesApi = {
+  list: (params) => api.get('/categories', { params }),
+};
+
 export const fetchEvents = async (filters = {}) => {
   const response = await eventsApi.list(filters);
   return response.data;
