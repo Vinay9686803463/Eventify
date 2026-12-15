@@ -1,0 +1,96 @@
+import { Link } from 'react-router-dom'
+import { CalendarDays, Mail, MapPin, Globe } from 'lucide-react'
+
+const footerLinks = {
+  platform: [
+    { label: 'Home', to: '/' },
+    { label: 'Explore Events', to: '/explore' },
+    { label: 'Categories', to: '/explore?view=categories' },
+    { label: 'Sign In', to: '/login' },
+    { label: 'Register', to: '/register' },
+  ],
+  categories: [
+    { label: 'Music', to: '/explore?category=music' },
+    { label: 'Technology', to: '/explore?category=technology' },
+    { label: 'Business', to: '/explore?category=business' },
+    { label: 'Sports', to: '/explore?category=sports' },
+    { label: 'Food & Drink', to: '/explore?category=food-drink' },
+  ],
+  organizers: [
+    { label: 'Create an Event', to: '/login' },
+    { label: 'Organizer Dashboard', to: '/organizer' },
+    { label: 'Registration Management', to: '/organizer' },
+    { label: 'Ticketing', to: '/organizer' },
+  ],
+}
+
+const socials = [
+  { label: 'Website', href: 'https://eventify.app', icon: Globe },
+]
+
+export default function Footer() {
+  return (
+    <footer className="footer">
+      <div className="container">
+        <div className="footer-grid">
+          <div className="footer-brand">
+            <Link to="/" className="brand" aria-label="Eventify home">
+              <div className="brand-mark">
+                <CalendarDays size={20} />
+              </div>
+              <div className="brand-name">Event<span>ify</span></div>
+            </Link>
+            <p>
+              Discover unforgettable experiences. Eventify makes it easy to find, book, and manage events that bring people together.
+            </p>
+            <div className="footer-socials">
+              {socials.map(({ label, href, icon: Icon }) => (
+                <a key={label} href={href} target="_blank" rel="noreferrer noopener" className="social-link" aria-label={label}>
+                  <Icon size={17} />
+                </a>
+              ))}
+            </div>
+          </div>
+
+          <div className="footer-col">
+            <h4>Platform</h4>
+            <ul>
+              {footerLinks.platform.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
+            </ul>
+          </div>
+
+          <div className="footer-col">
+            <h4>Categories</h4>
+            <ul>
+              {footerLinks.categories.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
+            </ul>
+          </div>
+
+          <div className="footer-col">
+            <h4>For Organizers</h4>
+            <ul>
+              {footerLinks.organizers.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
+            </ul>
+            <div style={{ marginTop: 20, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)', fontSize: 14 }}>
+                <Mail size={15} /> support@eventify.app
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--text-muted)', fontSize: 14 }}>
+                <MapPin size={15} /> Available worldwide
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="footer-bottom">
+          <p>© {new Date().getFullYear()} Eventify. All rights reserved.</p>
+          <div className="footer-bottom-links">
+            <Link to="/explore">Explore</Link>
+            <Link to="/login">Sign in</Link>
+            <Link to="/register">Create account</Link>
+          </div>
+        </div>
+      </div>
+    </footer>
+  )
+}
