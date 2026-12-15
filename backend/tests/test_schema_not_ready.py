@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import ProgrammingError
 
-from main import create_app
 from app.db.session import get_db
+from main import create_app
 
 
 def _make_client_raising(exc: Exception) -> TestClient:

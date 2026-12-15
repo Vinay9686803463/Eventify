@@ -121,7 +121,8 @@ def register_exception_handlers(app: FastAPI) -> None:
         # Missing tables/columns usually means migrations have not been applied.
         if is_schema_not_ready_error(exc):
             logger.error(
-                "Database schema not ready for %s %s (unapplied migrations or missing tables)",
+                "Database schema not ready for %s %s "
+                "(unapplied migrations or missing tables)",
                 request.method,
                 request.url.path,
             )
