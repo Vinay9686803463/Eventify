@@ -623,7 +623,7 @@ def seed(db: Session, execute: bool) -> Counter:
         organizers.append(user)
 
         profile = None
-        if execute and user.id is not None:
+        if user.id is not None:
             profile = db.scalar(select(Organizer).where(Organizer.user_id == user.id))
         if profile is not None:
             counter.skip(f"organizer profile user={email}")
