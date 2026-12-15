@@ -66,9 +66,9 @@ def register(data: UserRegister, db: DatabaseSession):
         try:
             from app.services import email_service
 
-            email_service.send_welcome_email(user=user)
             token = create_email_verification_token(user)
             email_service.send_email_verification_email(user=user, token=token)
+            email_service.send_welcome_email(user=user)
         except Exception:
             pass  # welcome/verification emails are best-effort; registration stands
         return user
@@ -125,6 +125,21 @@ def refresh(data: RefreshTokenRequest, db: DatabaseSession):
 @router.get("/me", response_model=UserResponse, responses=UNAUTHORIZED)
 def profile(user: CurrentUser):
     return user
+
+
+@router.post(
+    "/logout",
+    summary="Log out (client discards tokens)",
+    description=(
+        "Stateless JWT logout: the server acknowledges and the client "
+        "must discard its access/refresh tokens. Refresh tokens are "
+        "additionally bound to the password fingerprint, so a password "
+        "change invalidates outstanding sessions."
+    ),
+    responses=merge(UNAUTHORIZED),
+)
+def logout(user: CurrentUser):
+    return {"message": "Logged out"}
 
 
 @router.get(
