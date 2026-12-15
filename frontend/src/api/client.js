@@ -79,6 +79,14 @@ export const ticketsApi = {
     api.get(`/tickets/${id}/download`, { params: { format }, responseType: 'blob' }),
 };
 
+export const attendanceApi = {
+  verify: (eventId, qrToken) => api.post(`/events/${eventId}/tickets/verify`, { qr_token: qrToken }),
+  checkIn: (eventId, qrToken) => api.post(`/events/${eventId}/check-in`, { qr_token: qrToken }),
+  manualCheckIn: (eventId, ticketId) => api.post(`/events/${eventId}/check-in/manual`, { ticket_id: ticketId }),
+  summary: (eventId) => api.get(`/events/${eventId}/attendance/summary`),
+  list: (eventId) => api.get(`/events/${eventId}/attendance`),
+};
+
 export const fetchEvents = async (filters = {}) => {
   const response = await eventsApi.list(filters);
   return response.data;

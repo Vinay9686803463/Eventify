@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
+  AlertCircle,
   BarChart3,
   Calendar,
   CalendarPlus,
+  CheckCircle2,
   Folder,
   Home,
+  Loader2,
   QrCode,
+  ScanLine,
   Settings,
+  ShieldCheck,
   Ticket,
   User,
   Users,
 } from 'lucide-react'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { organizerApi } from '../../api/client'
+import { attendanceApi, organizerApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
@@ -50,6 +55,164 @@ function Empty({ icon: Icon, title, text, action }) {
       <h3 className="db-empty-title">{title}</h3>
       <p className="db-empty-text">{text}</p>
       {action && <div className="db-empty-actions">{action}</div>}
+    </div>
+  )
+}
+
+function QrScannerPanel({ events }) {
+  const [eventId, setEventId] = useState('')
+  const [token, setToken] = useState('')
+  const [manualTicketId, setManualTicketId] = useState('')
+  const [busy, setBusy] = useState('')
+  const [result, setResult] = useState(null)
+  const [history, setHistory] = useState([])
+
+  const effectiveEventId = eventId || (events.length > 0 ? String(events[0].id) : '')
+
+  const pushHistory = (entry) => setHistory((h) => [entry, ...h].slice(0, 8))
+
+  const runVerify = async () => {
+    if (!effectiveEventId || !token.trim()) return
+    setBusy('verify')
+    setResult(null)
+    try {
+      const res = await attendanceApi.verify(Number(effectiveEventId), token.trim())
+      const data = res?.data
+      setResult({
+        tone: data?.valid ? 'success' : 'warn',
+        title: data?.valid ? 'Ticket is valid' : 'Ticket already used',
+        message: data?.valid
+          ? `Ticket ${data.ticket_number} is valid and not yet checked in. Registration status: ${data.registration_status}.`
+          : `Ticket ${data?.ticket_number || ''} has already been checked in (status: ${data?.ticket_status || 'checked_in'}). Do not admit again.`,
+      })
+      pushHistory({ label: data?.valid ? 'Verified valid' : 'Verified — already used', detail: data?.ticket_number || '', ok: !!data?.valid })
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Verification failed. Check the QR token and selected event.'
+      setResult({ tone: 'error', title: 'Verification failed', message: typeof msg === 'string' ? msg : 'Verification failed.' })
+      pushHistory({ label: 'Verify failed', detail: typeof msg === 'string' ? msg : '', ok: false })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runCheckIn = async () => {
+    if (!effectiveEventId || !token.trim()) return
+    setBusy('checkin')
+    setResult(null)
+    try {
+      const res = await attendanceApi.checkIn(Number(effectiveEventId), token.trim())
+      const data = res?.data
+      setResult({
+        tone: 'success',
+        title: 'Check-in successful',
+        message: `Ticket ${data?.ticket_number || ''} checked in at ${data?.checked_in_at ? formatEventDate(data.checked_in_at) : '—'} (method: ${data?.method || 'qr'}).`,
+      })
+      pushHistory({ label: 'Checked in', detail: data?.ticket_number || '', ok: true })
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Check-in failed.'
+      const duplicate = err?.response?.status === 409
+      setResult({
+        tone: duplicate ? 'warn' : 'error',
+        title: duplicate ? 'Already checked in' : 'Check-in failed',
+        message: typeof msg === 'string' ? msg : 'Check-in failed.',
+      })
+      pushHistory({ label: duplicate ? 'Duplicate scan rejected' : 'Check-in failed', detail: typeof msg === 'string' ? msg : '', ok: false })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const runManual = async () => {
+    const ticketId = Number(manualTicketId)
+    if (!effectiveEventId || !Number.isFinite(ticketId) || ticketId <= 0) return
+    setBusy('manual')
+    setResult(null)
+    try {
+      const res = await attendanceApi.manualCheckIn(Number(effectiveEventId), ticketId)
+      const data = res?.data
+      setResult({
+        tone: 'success',
+        title: 'Manual check-in successful',
+        message: `Ticket ${data?.ticket_number || `#${ticketId}`} checked in.`,
+      })
+      pushHistory({ label: 'Manual check-in', detail: data?.ticket_number || String(ticketId), ok: true })
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Manual check-in failed.'
+      setResult({ tone: 'error', title: 'Manual check-in failed', message: typeof msg === 'string' ? msg : 'Manual check-in failed.' })
+      pushHistory({ label: 'Manual check-in failed', detail: typeof msg === 'string' ? msg : '', ok: false })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  if (events.length === 0) {
+    return <Empty icon={QrCode} title="No events to scan for" text="You have no events yet. Tickets can only be scanned for events you organize." />
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 20 }}>
+      <div>
+        <label className="field-label" htmlFor="scan-event">Event</label>
+        <select id="scan-event" className="select" value={effectiveEventId} onChange={(e) => setEventId(e.target.value)}>
+          {events.map((ev) => (
+            <option key={ev.id} value={ev.id}>{ev.title} — {formatEventDate(ev.start_time || ev.start_datetime || ev.start_date)}</option>
+          ))}
+        </select>
+      </div>
+
+      <div>
+        <label className="field-label" htmlFor="scan-token">QR token</label>
+        <textarea
+          id="scan-token"
+          className="input"
+          rows={3}
+          placeholder="Paste the attendee's QR token here (camera scanning is not available in this browser build)"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+        />
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={runVerify} disabled={!token.trim() || busy === 'verify'}>
+            {busy === 'verify' ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />} Verify ticket
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={runCheckIn} disabled={!token.trim() || busy === 'checkin'}>
+            {busy === 'checkin' ? <Loader2 size={15} className="animate-spin" /> : <ScanLine size={15} />} Check in ticket
+          </button>
+        </div>
+      </div>
+
+      {result && (
+        <div className={`alert ${result.tone === 'error' ? 'alert-error' : result.tone === 'warn' ? 'alert-info' : 'alert-success'}`} role="status" style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+          {result.tone === 'error' ? <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} /> : <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />}
+          <span><strong>{result.title}.</strong> {result.message}</span>
+        </div>
+      )}
+
+      <div>
+        <label className="field-label" htmlFor="scan-manual">Manual check-in by ticket ID</label>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <input id="scan-manual" className="input" type="number" min="1" placeholder="Ticket ID" value={manualTicketId} onChange={(e) => setManualTicketId(e.target.value)} style={{ maxWidth: 220 }} />
+          <button type="button" className="btn btn-outline btn-sm" onClick={runManual} disabled={busy === 'manual'}>
+            {busy === 'manual' ? <Loader2 size={15} className="animate-spin" /> : <ScanLine size={15} />} Manual check-in
+          </button>
+        </div>
+        <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 8 }}>
+          Check-in opens shortly before the event start (server-enforced window). Duplicate scans are rejected automatically.
+        </p>
+      </div>
+
+      {history.length > 0 && (
+        <div>
+          <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Recent scans</h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {history.map((h, i) => (
+              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 10, fontSize: 14 }}>
+                <span style={{ fontWeight: 600, color: h.ok ? '#059669' : '#B91C1C' }}>{h.label}</span>
+                <span style={{ color: 'var(--text-muted)' }}>{h.detail}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -205,9 +368,9 @@ export default function OrganizerDashboard() {
 
       {section === 'scanner' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">QR ticket scanner</h2><p className="db-panel-subtitle">Check in attendees at the venue.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">QR ticket scanner</h2><p className="db-panel-subtitle">Verify and check in attendee QR tickets for your events.</p></div></div>
           <div className="db-panel-body">
-            <Empty icon={QrCode} title="QR scanner" text="The QR check-in scanner will be available here. Use the attendance API endpoints for check-in operations in the meantime." />
+            {loading ? <div className="db-skeleton" style={{ height: 160 }} /> : <QrScannerPanel events={events} />}
           </div>
         </div>
       )}

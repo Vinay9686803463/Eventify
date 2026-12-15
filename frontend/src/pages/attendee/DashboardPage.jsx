@@ -4,6 +4,7 @@ import {
   Bell,
   Calendar,
   CreditCard,
+  Download,
   CalendarCheck2,
   Compass,
   Heart,
@@ -63,6 +64,8 @@ export default function AttendeeDashboard() {
   const [tickets, setTickets] = useState([])
   const [recommended, setRecommended] = useState([])
   const [eventTitles, setEventTitles] = useState({})
+  const [downloadingId, setDownloadingId] = useState(null)
+  const [downloadError, setDownloadError] = useState('')
   const [savedIds] = useState(() => {
     try { return JSON.parse(localStorage.getItem('eventify_saved_events') || '[]') } catch { return [] }
   })
@@ -129,6 +132,27 @@ export default function AttendeeDashboard() {
     tickets: tickets.length,
     saved: Array.isArray(savedIds) ? savedIds.length : 0,
   }), [upcoming, registrations, tickets, savedIds])
+
+  const downloadTicketQr = async (ticketId) => {
+    setDownloadingId(ticketId)
+    setDownloadError('')
+    try {
+      const res = await ticketsApi.downloadQr(ticketId, 'png')
+      const blob = new Blob([res.data], { type: 'image/png' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `ticket-${ticketId}.png`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setDownloadError('QR download failed. Please try again.')
+    } finally {
+      setDownloadingId(null)
+    }
+  }
 
   const navItems = NAV.map((item) => ({
     ...item,
@@ -296,12 +320,13 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">My tickets</h2><p className="db-panel-subtitle">Your issued tickets and check-in status.</p></div>
           </div>
           <div className="db-panel-body">
+            {downloadError && <div className="db-notice warn" style={{ marginBottom: 16 }}>{downloadError}</div>}
             {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : tickets.length === 0 ? (
               <Empty icon={Ticket} title="No tickets yet" text="Tickets will appear here after you register for an event." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Find events</Link>} />
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Ticket</th><th>Event</th><th>Status</th><th>Issued</th></tr></thead>
+                  <thead><tr><th>Ticket</th><th>Event</th><th>Status</th><th>Issued</th><th>QR</th></tr></thead>
                   <tbody>
                     {tickets.map((t) => (
                       <tr key={t.id}>
@@ -309,6 +334,11 @@ export default function AttendeeDashboard() {
                         <td>{t.event?.title || eventTitles[registrations.find((r) => r.id === t.registration_id)?.event_id] || t.event_title || '—'}</td>
                         <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.status || 'active'}</span></td>
                         <td className="db-table-muted">{t.created_at ? formatEventDate(t.created_at) : '—'}</td>
+                        <td>
+                          <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => downloadTicketQr(t.id)} disabled={downloadingId === t.id || t.status === 'void'}>
+                            <Download size={14} /> {downloadingId === t.id ? '…' : 'QR'}
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
