@@ -5,13 +5,13 @@ import {
   CalendarDays, Tag, Building2, Radio, ArrowRight, Mic2, Briefcase,
   Trophy, Palette, GraduationCap, HeartPulse, PartyPopper, Wrench
 } from 'lucide-react'
-import { eventsApi } from '../../api/client'
+import { eventsApi, categoriesApi } from '../../api/client'
 import EventCard from '../../components/EventCard'
 import LiveEventCard from '../../components/LiveEventCard'
 import CategoryCard from '../../components/CategoryCard'
 import EmptyState from '../../components/ui/EmptyState'
 import { EventsGridSkeleton } from '../../components/ui/LoadingSkeleton'
-import { getEventImage, isEventLive, isUpcoming, normalizeList, getEventStartMs } from '../../utils/eventUtils'
+import { isEventLive, isUpcoming, normalizeList, getEventStartMs } from '../../utils/eventUtils'
 import heroImage from '../../assets/images/hero-concert.jpg'
 
 const quickFilters = [
@@ -36,25 +36,6 @@ const categoryDefs = [
   { name: 'Workshops', icon: Wrench, slug: 'workshops' },
 ]
 
-// Development-only preview data. Never shown in normal production mode.
-const SHOW_DEMO_PREVIEWS = import.meta.env.DEV && import.meta.env.VITE_SHOW_DEMO_PREVIEWS === 'true'
-const previewEvents = SHOW_DEMO_PREVIEWS ? [
-  {
-    id: 'preview-1',
-    title: '[Demo] Neon Nights Music Festival',
-    description: 'Demo preview card (development only).',
-    category_name: 'Music',
-    start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 5).toISOString(),
-    end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 5 + 1000 * 60 * 60 * 4).toISOString(),
-    city: 'Mumbai',
-    venue_name: 'Demo Venue',
-    min_price: 1499,
-    is_free: false,
-    banner_url: getEventImage({ category_name: 'Music' }),
-    is_preview: true,
-  },
-] : []
-
 function normalizeEvent(e) {
   if (!e || typeof e !== 'object') return null
   return {
@@ -76,7 +57,7 @@ export default function HomePage() {
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadNotice, setLoadNotice] = useState('')
-  const [usingPreview, setUsingPreview] = useState(false)
+  const [apiCategoryCount, setApiCategoryCount] = useState(null)
   const [dataReady, setDataReady] = useState(false)
   const [favorites, setFavorites] = useState({})
 
@@ -91,27 +72,28 @@ export default function HomePage() {
       setLoading(true)
       setLoadNotice('')
       try {
-        const res = await eventsApi.list({ status: 'published' })
-        const list = normalizeList(res?.data).map(normalizeEvent).filter((e) => e && e.title)
+        const [eventsRes, categoriesRes] = await Promise.allSettled([
+          eventsApi.list({ status: 'published', page_size: 100 }),
+          categoriesApi.list(),
+        ])
         if (!mounted) return
         setDataReady(true)
-        if (list.length > 0) {
+        if (eventsRes.status === 'fulfilled') {
+          const list = normalizeList(eventsRes.value?.data).map(normalizeEvent).filter((e) => e && e.title)
           setEvents(list)
-          setUsingPreview(false)
         } else {
-          setEvents(SHOW_DEMO_PREVIEWS ? previewEvents : [])
-          setUsingPreview(SHOW_DEMO_PREVIEWS && previewEvents.length > 0)
+          console.warn('Failed to load events:', eventsRes.reason?.message || eventsRes.reason)
+          setEvents([])
+          const status = eventsRes.reason?.response?.status
+          setLoadNotice(
+            status === 503
+              ? 'Live event data is temporarily unavailable because the database setup is not ready.'
+              : 'Live event data could not be loaded right now. Please try again.'
+          )
         }
-      } catch (err) {
-        console.warn('Failed to load events:', err?.message || err)
-        if (!mounted) return
-        setEvents(SHOW_DEMO_PREVIEWS ? previewEvents : [])
-        setUsingPreview(SHOW_DEMO_PREVIEWS && previewEvents.length > 0)
-        const status = err?.response?.status
-        if (status === 503) {
-          setLoadNotice('Live event data is temporarily unavailable because the database setup is not ready.')
-        } else {
-          setLoadNotice('Live event data could not be loaded right now. Please try again.')
+        if (categoriesRes.status === 'fulfilled') {
+          const cats = categoriesRes.value?.data
+          if (Array.isArray(cats)) setApiCategoryCount(cats.length)
         }
       } finally {
         if (mounted) setLoading(false)
@@ -121,12 +103,12 @@ export default function HomePage() {
     return () => { mounted = false }
   }, [])
 
-  const realEvents = useMemo(() => events.filter((e) => !e.is_preview), [events])
+  const realEvents = events
   const displayEvents = events
 
   const liveEvents = useMemo(() => realEvents.filter((e) => isEventLive(e)), [realEvents])
   const upcoming = useMemo(() => {
-    const source = displayEvents.filter((e) => e.is_preview || isUpcoming(e) || !e.start_date)
+    const source = displayEvents.filter((e) => isUpcoming(e) || !e.start_date)
     return [...source].sort((a, b) => getEventStartMs(a) - getEventStartMs(b))
   }, [displayEvents])
 
@@ -139,12 +121,12 @@ export default function HomePage() {
     const cats = new Set(source.map((e) => (e.category_name || '').trim()).filter(Boolean))
     return {
       total: realEvents.length,
-      categories: cats.size,
+      categories: apiCategoryCount ?? cats.size,
       cities: cities.size,
       live: liveEvents.length,
       hasReal: realEvents.length > 0,
     }
-  }, [realEvents, liveEvents])
+  }, [realEvents, liveEvents, apiCategoryCount])
 
   const categoryCards = useMemo(() => {
     const counts = {}
@@ -328,10 +310,8 @@ export default function HomePage() {
               <p className="section-kicker">✨ Don't miss out</p>
               <h2 className="section-title">Featured Events</h2>
               <p className="section-subtitle">Discover popular events and experiences worth planning for.</p>
-              {(usingPreview || loadNotice) && (
-                <p style={{ marginTop: 10, fontSize: 13, color: loadNotice && !usingPreview ? '#B45309' : '#7C5BC7', fontWeight: 500 }}>
-                  {loadNotice || 'Development preview cards (explicitly enabled) — not real event records.'}
-                </p>
+              {loadNotice && (
+                <p style={{ marginTop: 10, fontSize: 13, color: '#B45309', fontWeight: 500 }}>{loadNotice}</p>
               )}
             </div>
             <Link to="/explore" className="btn btn-outline">See More Events <ArrowRight size={16} /></Link>
