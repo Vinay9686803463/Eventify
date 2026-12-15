@@ -134,3 +134,30 @@ class MessageResponse(BaseModel):
 
 
 RegistrationWithTicketsResponse.model_rebuild()
+
+
+class AdminPaymentRecord(BaseModel):
+    """One paid registration as shown in the admin demo-payments view."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    registration_number: str
+    status: RegistrationStatus
+    quantity: int
+    total_amount: Decimal
+    registered_at: datetime
+    event_id: int
+    event_title: str | None = None
+    user_id: int
+    user_email: str | None = None
+
+
+class AdminPaymentsPage(BaseModel):
+    items: list[AdminPaymentRecord]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+    # Sum of total_amount for CONFIRMED records within the active filters.
+    revenue_total: Decimal

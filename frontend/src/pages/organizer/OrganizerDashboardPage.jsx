@@ -404,9 +404,16 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }))
 
+  const [bannerBroken, setBannerBroken] = useState(false)
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setFormError('')
+    const banner = (form.banner_url || '').trim()
+    if (banner && !banner.startsWith('/') && !banner.startsWith('http://') && !banner.startsWith('https://')) {
+      setFormError('Cover image URL must start with http://, https://, or / (e.g. /images/event-music.jpg).')
+      return
+    }
     const payload = {
       title: form.title.trim(),
       category_id: Number(form.category_id),
@@ -497,7 +504,18 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
       <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
         <div>
           <label className="field-label" htmlFor="ev-banner">Cover image URL</label>
-          <input id="ev-banner" className="input" value={form.banner_url} onChange={set('banner_url')} placeholder="/images/event-music.jpg" />
+          <input id="ev-banner" className="input" value={form.banner_url} onChange={(e) => { setBannerBroken(false); set('banner_url')(e) }} placeholder="/images/event-music.jpg" />
+          {form.banner_url.trim() && !bannerBroken && (
+            <img
+              src={form.banner_url.trim()}
+              alt="Event cover preview"
+              style={{ marginTop: 10, width: '100%', maxWidth: 360, aspectRatio: '16/9', objectFit: 'cover', borderRadius: 12, border: '1px solid var(--border)' }}
+              onError={() => setBannerBroken(true)}
+            />
+          )}
+          {form.banner_url.trim() && bannerBroken && (
+            <p style={{ fontSize: 13, color: '#B91C1C', marginTop: 8 }}>This image could not be loaded. Check the URL — a fallback image will be shown to visitors meanwhile.</p>
+          )}
         </div>
         <div>
           <label className="field-label" htmlFor="ev-url">Online meeting URL</label>

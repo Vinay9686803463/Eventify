@@ -30,3 +30,14 @@ dist/
 # System files
 .DS_Store
 Thumbs.db
+
+# Database dumps / backups (may contain user data)
+backups/
+*.dump
+*.sql.dump
+eventify_backup*/
+
+# Local env overrides (any directory level already covered above, kept explicit)
+/.env.local
+frontend/.env.local
+backend/.env.local

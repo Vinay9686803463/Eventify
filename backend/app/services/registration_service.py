@@ -811,3 +811,106 @@ def list_event_tickets(db: Session, *, event: Event, actor: User) -> list[Ticket
         .order_by(Ticket.created_at.desc(), Ticket.id.desc())
     )
     return list(db.scalars(stmt).all())
+
+
+def list_admin_payments(
+    db: Session,
+    *,
+    search: str | None = None,
+    status_filter: str | None = None,
+    event_id: int | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> dict:
+    """Admin-only, globally paginated paid-registration records.
+
+    Demo payments are paid registrations (total_amount > 0) — there is no
+    separate payments ledger in the live flow. ``revenue_total`` sums
+    CONFIRMED records within the active filters.
+    """
+    from app.models.event import Event as _Event
+    from app.models.user import User as _User
+
+    statement = (
+        select(Registration, _Event.title, _User.email)
+        .join(_Event, Registration.event_id == _Event.id)
+        .join(_User, Registration.user_id == _User.id)
+        .where(Registration.total_amount > 0)
+    )
+    if event_id is not None:
+        statement = statement.where(Registration.event_id == event_id)
+    if status_filter:
+        statement = statement.where(Registration.status == status_filter)
+    if date_from is not None:
+        statement = statement.where(Registration.registered_at >= date_from)
+    if date_to is not None:
+        statement = statement.where(Registration.registered_at <= date_to)
+    if search:
+        like = f"%{search}%"
+        statement = statement.where(
+            Registration.registration_number.ilike(like)
+            | _Event.title.ilike(like)
+            | _User.email.ilike(like)
+        )
+
+    total = db.scalar(select(func.count()).select_from(statement.subquery())) or 0
+
+    revenue_statement = select(func.coalesce(func.sum(Registration.total_amount), 0))
+    revenue_conditions = [Registration.total_amount > 0]
+    if event_id is not None:
+        revenue_conditions.append(Registration.event_id == event_id)
+    # Revenue always counts CONFIRMED records only. When the caller also
+    # filters by a non-confirmed status the two conditions contradict and
+    # the sum is correctly zero.
+    revenue_conditions.append(Registration.status == RegistrationStatus.CONFIRMED.value)
+    if status_filter:
+        revenue_conditions.append(Registration.status == status_filter)
+    if date_from is not None:
+        revenue_conditions.append(Registration.registered_at >= date_from)
+    if date_to is not None:
+        revenue_conditions.append(Registration.registered_at <= date_to)
+    if search:
+        like = f"%{search}%"
+        revenue_statement = revenue_statement.join(
+            _Event, Registration.event_id == _Event.id
+        ).join(_User, Registration.user_id == _User.id)
+        revenue_conditions.append(
+            Registration.registration_number.ilike(like)
+            | _Event.title.ilike(like)
+            | _User.email.ilike(like)
+        )
+    revenue_total = db.scalar(revenue_statement.where(*revenue_conditions)) or Decimal(
+        "0"
+    )
+
+    rows = db.execute(
+        statement.order_by(Registration.registered_at.desc(), Registration.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    items = [
+        {
+            "id": reg.id,
+            "registration_number": reg.registration_number,
+            "status": reg.status,
+            "quantity": reg.quantity,
+            "total_amount": reg.total_amount,
+            "registered_at": reg.registered_at,
+            "event_id": reg.event_id,
+            "event_title": event_title,
+            "user_id": reg.user_id,
+            "user_email": user_email,
+        }
+        for reg, event_title, user_email in rows
+    ]
+    pages = -(-int(total) // page_size) if total else 0
+    return {
+        "items": items,
+        "total": int(total),
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+        "revenue_total": Decimal(revenue_total),
+    }

@@ -552,7 +552,16 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">Settings</h2><p className="db-panel-subtitle">Account and notification preferences.</p></div>
           </div>
           <div className="db-panel-body">
-            <Empty icon={Settings} title="Settings coming soon" text="Account preferences and notification controls will be available here in a future update." />
+            <div style={{ display: 'grid', gap: 16, maxWidth: 640 }}>
+              <p style={{ color: 'var(--text-muted)', lineHeight: 1.7 }}>Manage your account from these sections:</p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <Link to="/attendee/profile" className="db-btn db-btn-primary db-btn-sm">Profile &amp; password</Link>
+                <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => setSection('notifications')}>Notifications{notifications.some((n) => !n.is_read) ? ` (${notifications.filter((n) => !n.is_read).length} unread)` : ''}</button>
+                <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setSection('saved')}>Saved events</button>
+                <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setSection('bookings')}>My bookings</button>
+              </div>
+              <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Email and role are managed by Eventify support; name and password changes are available instantly in Profile &amp; security.</p>
+            </div>
           </div>
         </div>
       )}

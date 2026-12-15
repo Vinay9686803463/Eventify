@@ -138,4 +138,5 @@ export const adminApi = {
   users: (params) => api.get('/auth/users', { params }),
   updateUser: (id, data) => api.patch(`/auth/users/${id}`, data),
   check: () => api.get('/auth/admin-check'),
+  payments: (params) => api.get('/admin/payments', { params }),
 };

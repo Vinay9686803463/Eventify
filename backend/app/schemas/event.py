@@ -63,6 +63,22 @@ class EventFilters(BaseModel):
         return self
 
 
+def _validate_image_url(value: str | None) -> str | None:
+    """Allow only absolute http(s) URLs or root-relative app asset paths."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("Image URL must not contain whitespace")
+    if cleaned.startswith(("/", "http://", "https://")) and not cleaned.startswith(
+        "//"
+    ):
+        return cleaned
+    raise ValueError("Image URL must start with http://, https://, or /")
+
+
 class EventCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -97,6 +113,11 @@ class EventCreate(BaseModel):
             raise ValueError("Currency must be a three-letter ISO code")
 
         return value
+
+    @field_validator("banner_url")
+    @classmethod
+    def validate_banner_url(cls, value: str | None) -> str | None:
+        return _validate_image_url(value)
 
     @field_validator("slug")
     @classmethod
@@ -164,6 +185,11 @@ class EventUpdate(BaseModel):
     category_id: int | None = Field(default=None, gt=0)
     venue_id: int | None = Field(default=None, gt=0)
     is_featured: bool | None = None
+
+    @field_validator("banner_url")
+    @classmethod
+    def validate_banner_url(cls, value: str | None) -> str | None:
+        return _validate_image_url(value)
 
     @field_validator("currency")
     @classmethod

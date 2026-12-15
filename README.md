@@ -1,1 +1,183 @@
-# Eventify
+# Eventify — Event Management & Ticket Booking
+
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](#)
+[![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](#)
+[![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](#)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-336791?logo=postgresql&logoColor=white)](#)
+[![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2-FF5C00)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](#license)
+
+Eventify is a full-stack event discovery, management, and ticket-booking platform for attendees, organizers, and administrators. Attendees browse and book events with QR tickets, organizers create events and scan tickets at the door, and admins moderate the whole platform.
+
+> **Honesty note:** the seeded events in development databases are clearly labeled demo content (`[Demo event]` descriptions, `demo-` slugs), and payments are **simulated** — no real money is charged anywhere in this system.
+
+**Live demo:** _Coming soon — deployment in preparation (see [Deployment](#deployment))._
+
+---
+
+## Key features
+
+**Attendees**
+- Discover published events with search, category, city, date, price filters and sorting
+- Event detail pages with real ticket-type selection, quantity stepper, and server-confirmed pricing
+- Free instant registration; paid booking via a **simulated** demo checkout (no card data collected)
+- Booking confirmation page with per-ticket QR downloads (PNG/SVG)
+- Dashboard: Overview, My Registrations, My Bookings, My Tickets (with QR download), Payment History, Saved Events (favorites synced to the account), Notifications
+- Booking cancellation with seat release; profile editing and secure password change
+
+**Organizers**
+- Create/edit/publish/cancel events; manage ticket types (price, quantity, activation)
+- Per-event registrations and attendee lists; revenue analytics with charts (Recharts)
+- **QR check-in**: live camera scanning (`html5-qrcode`), QR image upload, or manual token/ticket-ID entry — always with explicit confirmation, server-enforced check-in window, and automatic duplicate-scan rejection
+
+**Admins**
+- Platform dashboard, searchable/paginated user management (roles, activation; last-admin and self-protection guards)
+- Event moderation (publish/cancel/feature/delete), category and venue management
+- Globally paginated **demo payment records** API/UI (search, status/event/date filters, confirmed-revenue totals)
+- Ticket management, attendance reports with CSV export, analytics
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, Vite 8, React Router DOM 7, Axios, Lucide icons, Recharts, html5-qrcode |
+| Backend | FastAPI, Pydantic v2, SQLAlchemy 2, Alembic, Psycopg 3 |
+| Database | Neon PostgreSQL (serverless) |
+| Auth | JWT access/refresh tokens, Argon2id password hashing (`pwdlib`), role-based guards |
+| Tooling | ESLint, Oxlint, Ruff, Pytest, Git |
+
+## System architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["Browser (React + Vite)"]
+        UI["Attendee / Organizer / Admin portals"]
+        CAM["Camera QR scanner (html5-qrcode)"]
+    end
+    subgraph API["FastAPI backend :8000"]
+        AUTH["Auth (JWT + rate limiting)"]
+        EV["Events, categories, venues"]
+        REG["Registrations + demo payments"]
+        TIX["Tickets + signed QR tokens"]
+        ATT["Attendance / check-in"]
+        ADM["Admin: users, payments, reports"]
+    end
+    DB[("Neon PostgreSQL")]
+    UI -->|REST /api/v1| AUTH & EV & REG & TIX & ADM
+    CAM --> ATT
+    AUTH & EV & REG & TIX & ATT & ADM --> DB
+```
+
+## Database architecture
+
+Alembic migrations (current head `d1e2f3a4b5c6`):
+
+| Revision | Purpose |
+|---|---|
+| `3ae253bd2654` | `users` table (applied first; never modified afterwards) |
+| `b7c8d9e0f1a2` | Categories, venues, events, ticket types, registrations, tickets, waitlist |
+| `c9d0e1f2a3b4` | QR attendance audit (`ticket_checkins`) |
+| `d1e2f3a4b5c6` | Planned platform tables (organizers, bookings, payments, favorites, notifications, …) |
+
+Design notes:
+- Integer primary keys throughout (no UUIDs); foreign keys with explicit `ondelete` behavior; check constraints for capacity, prices, and status values.
+- **Registration-based ticketing is the live booking system of record.** The `bookings`/`booking_items`/`payments` tables exist from the planned-schema migration but are intentionally unused — demo payments are pending→confirmed registration transitions, not a second ledger.
+- Demo payment integrity: registration reserves seats atomically (`FOR UPDATE` + conditional update), price computed server-side, duplicate active registrations rejected, idempotent payment retries, failed/cancelled demo payments release inventory and issue **no** tickets.
+
+## Workflows
+
+**Booking:** select ticket type & quantity → checkout (simulated payment notice, no card fields) → server creates registration (free = confirmed instantly; paid = pending with 15-minute reservation) → demo payment `success` confirms and issues one unique ticket per admission, `failed`/`cancelled` cancels and releases seats → confirmation page with QR downloads.
+
+**QR tickets:** each ticket gets an HMAC-SHA256-signed token (ticket/event/registration IDs only — no personal data). Organizers verify (`/tickets/verify`, read-only) then check in (`/check-in`, row-locked, unique audit row). Duplicate scans are rejected atomically; cancelling a booking voids its tickets.
+
+## Getting started (Linux)
+
+Prerequisites: Python 3.12+, Node.js 20+, access to a PostgreSQL database (Neon recommended).
+
+```bash
+git clone <your-fork-url> && cd Eventify
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r backend/requirements.txt
+cd frontend && npm install && cd ..
+```
+
+### Environment
+
+Backend — copy `backend/.env.example` to `backend/.env` and fill in (never commit the real file):
+
+```env
+DATABASE_URL=postgresql://user:password@host.neon.tech/dbname?sslmode=require
+EVENTIFY_JWT_SECRET=<generate-a-long-random-secret-at-least-32-chars>
+FRONTEND_URL=http://localhost:5173
+EVENTIFY_QR_SECRET=<optional-separate-qr-signing-secret>
+```
+
+Frontend — copy `frontend/.env.example` to `frontend/.env.local`:
+
+```env
+VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1
+```
+
+### Database migration & seed
+
+```bash
+cd backend
+python -m alembic upgrade head     # apply migrations (review first!)
+python -m alembic current          # confirm revision = d1e2f3a4b5c6 (head)
+python scripts/seed_demo_data.py            # dry-run (no writes)
+SEED_ALLOW_REMOTE=1 python scripts/seed_demo_data.py --execute   # demo data
+```
+
+The seed is idempotent (safe to re-run) and creates 10 categories, 8 venues, 2 demo organizer accounts, 26 clearly-labeled demo events, and 36 ticket types. It refuses to write to a remote database unless `SEED_ALLOW_REMOTE=1` is set — demo organizer passwords are development-only; set `SEED_ORGANIZER_PASSWORD` or delete demo accounts before any public deployment.
+
+### Run locally
+
+```bash
+# Backend (terminal 1)
+cd backend && python -m uvicorn main:app --reload --port 8000
+# Frontend (terminal 2)
+cd frontend && npm run dev
+```
+
+Frontend: <http://localhost:5173> · API docs (Swagger): <http://127.0.0.1:8000/docs>
+
+### Testing & linting
+
+```bash
+cd backend && python -m ruff check . && python -m ruff format --check . && python -m pytest
+cd frontend && npm run lint && npm run lint:ox && npm run build && npm audit
+```
+
+Backend tests run against an isolated in-memory SQLite database (`backend/tests/conftest.py`); they never touch Neon.
+
+## Security features
+
+- Argon2id password hashing (legacy hashes still verify); JWT access (30 min) / refresh (7 d) tokens with type separation and `jti`
+- Role-based authorization (attendee/organizer/admin) enforced server-side; deactivated accounts are rejected on every request
+- Admin self-protection + last-active-admin guard on user management
+- Rate limiting on auth endpoints and QR verify/check-in; CORS restricted to configured origins (credentials-aware, no wildcard)
+- HMAC-signed QR tokens with a signing key derived separately from the JWT secret; signed-token tampering rejected
+- Generic error responses (no stack traces/secrets to clients); secrets only via environment variables
+
+## Deployment
+
+- **Frontend (Vercel):** import the repo, set root directory to `frontend`, set `VITE_API_BASE_URL` to the deployed backend `/api/v1` URL. `frontend/vercel.json` provides SPA rewrites.
+- **Backend (any Python host — Render/Railway/Fly/VM):** install `backend/requirements.txt`, set the environment variables above (`DEBUG=false`, `FRONTEND_URL` = your Vercel origin, TLS Neon URL), run migrations (`python -m alembic upgrade head`) as a release step, then start: `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+- **Database:** Neon PostgreSQL (TLS via `sslmode=require`); health checks: `GET /api/health`.
+
+## Screenshots
+
+_Screenshots coming soon — capture the homepage hero, an event detail/booking card, the organizer QR scanner, and the admin dashboard at 1440px and add them under `docs/screenshots/`._
+
+## Known limitations
+
+- Payments are **simulated demo payments** only; no payment gateway is integrated and no real charges occur.
+- Seeded events are labeled demo content with fixed 2027 dates for development.
+- Camera QR scanning uses `html5-qrcode`; physical camera verification on real devices is still pending (manual token entry and QR image upload are fully functional fallbacks).
+- Organizer event cover images are URL-based (validated `http(s)://` or root-relative `/…` paths served from `frontend/public/images/`); persistent object storage uploads are not implemented — do not rely on ephemeral host filesystems for uploads.
+- The `bookings`/`payments` tables are schema-only (planned platform tables); the registration flow above is the live system.
+- Notifications are created by domain flows only; there is no admin broadcast composer yet.
+
+## License
+
+MIT

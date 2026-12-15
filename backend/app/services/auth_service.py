@@ -171,6 +171,31 @@ def admin_update_user(db: Session, *, actor: User, target_id: int, data) -> User
             status_code=status.HTTP_409_CONFLICT,
             detail="Administrators cannot demote or deactivate their own account",
         )
+    demotes_admin = (
+        target.role == UserRole.ADMIN.value
+        and target.is_active
+        and (
+            (data.role is not None and data.role != UserRole.ADMIN.value)
+            or data.is_active is False
+        )
+    )
+    if demotes_admin:
+        from sqlalchemy import func
+        from sqlalchemy import select as _select
+
+        active_admins = (
+            db.scalar(
+                _select(func.count())
+                .select_from(User)
+                .where(User.role == UserRole.ADMIN.value, User.is_active.is_(True))
+            )
+            or 0
+        )
+        if active_admins <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot demote or deactivate the last active administrator",
+            )
     if data.full_name is not None:
         target.full_name = data.full_name
     if data.role is not None:

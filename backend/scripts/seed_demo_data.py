@@ -728,6 +728,15 @@ def main(argv: list[str] | None = None) -> int:
 
     raw_url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
     parsed = urlparse(raw_url)
+    is_local_db = parsed.hostname in ("127.0.0.1", "localhost", "::1")
+    if args.execute and not is_local_db and os.environ.get("SEED_ALLOW_REMOTE") != "1":
+        print(
+            "Refusing to seed a remote database without SEED_ALLOW_REMOTE=1. "
+            "Demo organizer accounts use a shared development password and "
+            "must never be created in production unintentionally.",
+            file=sys.stderr,
+        )
+        return 2
     print(
         f"Target database: host={parsed.hostname} "
         f"db={parsed.path.lstrip('/')} port={parsed.port}"

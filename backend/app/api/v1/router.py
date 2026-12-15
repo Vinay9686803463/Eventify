@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.health import router as health_router
+from app.routes.admin import router as admin_router
 from app.routes.attendance import router as attendance_router
 from app.routes.auth import router as auth_router
 from app.routes.categories import router as categories_router
@@ -25,5 +26,6 @@ api_router.include_router(organizer_router)
 api_router.include_router(attendance_router)
 api_router.include_router(favorites_router)
 api_router.include_router(notifications_router)
+api_router.include_router(admin_router)
 
 __all__ = ["api_router"]

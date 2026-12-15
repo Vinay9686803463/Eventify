@@ -222,7 +222,14 @@ export default function AdminDashboard() {
   const [eventRowsLoading, setEventRowsLoading] = useState(false)
   const [eventRowsError, setEventRowsError] = useState('')
   const [attendanceSummary, setAttendanceSummary] = useState(null)
-  const [paidRows, setPaidRows] = useState([])
+  const [paymentsData, setPaymentsData] = useState({ items: [], total: 0, pages: 0, revenue_total: 0 })
+  const [paymentsLoading, setPaymentsLoading] = useState(false)
+  const [paySearch, setPaySearch] = useState('')
+  const [payStatus, setPayStatus] = useState('')
+  const [payEventId, setPayEventId] = useState('')
+  const [payFrom, setPayFrom] = useState('')
+  const [payTo, setPayTo] = useState('')
+  const [payPage, setPayPage] = useState(1)
   const [adminCheck, setAdminCheck] = useState('')
 
   const refresh = () => setRefreshKey((k) => k + 1)
@@ -288,35 +295,45 @@ export default function AdminDashboard() {
     return () => { mounted = false }
   }, [section, effectiveEventId])
 
-  // Demo payments: paid registrations across up to 10 events.
+  // Demo payments via the global admin payments API (paginated/filterable).
   useEffect(() => {
-    if (section !== 'payments' || events.length === 0) return
+    if (section !== 'payments') return
     let mounted = true
     const load = async () => {
-      const results = await Promise.allSettled(
-        events.slice(0, 10).map((ev) => organizerApi.eventRegistrations(ev.id))
-      )
-      if (!mounted) return
-      const paid = []
-      events.slice(0, 10).forEach((ev, i) => {
-        if (results[i].status !== 'fulfilled') return
-        for (const r of normalizeList(results[i].value?.data)) {
-          if (Number(r.total_amount) > 0) paid.push({ ...r, event_title: ev.title })
-        }
-      })
-      setPaidRows(paid)
+      setPaymentsLoading(true)
+      try {
+        const params = { page: payPage, page_size: 10 }
+        if (paySearch.trim()) params.search = paySearch.trim()
+        if (payStatus) params.status = payStatus
+        if (payEventId) params.event_id = Number(payEventId)
+        if (payFrom) params.date_from = new Date(payFrom).toISOString()
+        if (payTo) params.date_to = new Date(payTo).toISOString()
+        const res = await adminApi.payments(params)
+        if (!mounted) return
+        const body = res?.data || {}
+        setPaymentsData({
+          items: body.items || [],
+          total: body.total || 0,
+          pages: body.pages || 0,
+          revenue_total: Number(body.revenue_total || 0),
+        })
+      } catch {
+        if (mounted) setError('Could not load demo payment records.')
+      } finally {
+        if (mounted) setPaymentsLoading(false)
+      }
     }
     load()
     return () => { mounted = false }
-  }, [section, events])
+  }, [section, payPage, paySearch, payStatus, payEventId, payFrom, payTo])
 
   const stats = useMemo(() => ({
     events: events.length,
     categories: categories.length,
     venues: venues.length,
     users: usersTotal,
-    revenue: paidRows.reduce((s, r) => s + Number(r.total_amount || 0), 0),
-  }), [events, categories, venues, usersTotal, paidRows])
+    revenue: Number(paymentsData.revenue_total || 0),
+  }), [events, categories, venues, usersTotal, paymentsData])
 
   const categoryChart = useMemo(() => {
     const counts = {}
@@ -681,27 +698,69 @@ export default function AdminDashboard() {
 
       {section === 'payments' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Demo payment records</h2><p className="db-panel-subtitle">Paid registrations across your first 10 events (simulated payments — no real money).</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Demo payment records</h2><p className="db-panel-subtitle">Paid registrations across all events (simulated payments — registration-based ticketing is the system of record).</p></div></div>
           <div className="db-panel-body">
-            {events.length === 0 ? <Empty icon={CreditCard} title="No events" text="Paid bookings will appear here once attendees book paid events." /> : paidRows.length === 0 ? (
-              <Empty icon={CreditCard} title="No demo payments yet" text="Completed demo payments (total above ₹0) will appear here." />
-            ) : (
-              <div className="db-table-wrap">
-                <table className="db-table">
-                  <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>Amount</th><th>Status</th></tr></thead>
-                  <tbody>
-                    {paidRows.map((r) => (
-                      <tr key={r.id}>
-                        <td>{r.registered_at ? formatEventDate(r.registered_at) : '—'}</td>
-                        <td>{r.event_title}</td>
-                        <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
-                        <td>₹{Number(r.total_amount || 0).toLocaleString('en-IN')}</td>
-                        <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status}</span></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 16 }}>
+              <div style={{ flex: '1 1 220px', maxWidth: 320 }}>
+                <label className="field-label" htmlFor="pay-search">Search</label>
+                <input id="pay-search" className="input" placeholder="Reference, event or user email" value={paySearch} onChange={(e) => { setPaySearch(e.target.value); setPayPage(1) }} />
               </div>
+              <div>
+                <label className="field-label" htmlFor="pay-status">Status</label>
+                <select id="pay-status" className="select" value={payStatus} onChange={(e) => { setPayStatus(e.target.value); setPayPage(1) }}>
+                  <option value="">All statuses</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="pending">Pending</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="pay-event">Event</label>
+                <select id="pay-event" className="select" value={payEventId} onChange={(e) => { setPayEventId(e.target.value); setPayPage(1) }}>
+                  <option value="">All events</option>
+                  {events.map((ev) => <option key={ev.id} value={ev.id}>{ev.title}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="pay-from">From</label>
+                <input id="pay-from" className="input" type="date" value={payFrom} onChange={(e) => { setPayFrom(e.target.value); setPayPage(1) }} />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="pay-to">To</label>
+                <input id="pay-to" className="input" type="date" value={payTo} onChange={(e) => { setPayTo(e.target.value); setPayPage(1) }} />
+              </div>
+            </div>
+            <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 14 }}>
+              {paymentsData.total} record(s) · Confirmed revenue in view: <strong style={{ color: 'var(--text)' }}>₹{Number(paymentsData.revenue_total || 0).toLocaleString('en-IN')}</strong>
+            </p>
+            {paymentsLoading ? <div className="db-skeleton" style={{ height: 160 }} /> : paymentsData.items.length === 0 ? (
+              <Empty icon={CreditCard} title="No demo payments found" text="Adjust the filters, or wait for attendees to book paid events." />
+            ) : (
+              <>
+                <div className="db-table-wrap">
+                  <table className="db-table">
+                    <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>User</th><th>Qty</th><th>Amount</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {paymentsData.items.map((r) => (
+                        <tr key={r.id}>
+                          <td>{r.registered_at ? formatEventDate(r.registered_at) : '—'}</td>
+                          <td>{r.event_title || 'Event'}</td>
+                          <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
+                          <td className="db-table-muted">{r.user_email || r.user_id}</td>
+                          <td>{r.quantity}</td>
+                          <td>₹{Number(r.total_amount || 0).toLocaleString('en-IN')}</td>
+                          <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'flex-end', marginTop: 14 }}>
+                  <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={payPage <= 1} onClick={() => setPayPage((p) => Math.max(1, p - 1))}>Previous</button>
+                  <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>Page {payPage} of {Math.max(1, paymentsData.pages)}</span>
+                  <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={payPage >= paymentsData.pages} onClick={() => setPayPage((p) => p + 1)}>Next</button>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -791,7 +850,7 @@ export default function AdminDashboard() {
               <StatCard icon={Calendar} label="Events" value={loading ? '—' : stats.events} meta="From events API" />
               <StatCard icon={Users} label="Users" value={loading ? '—' : (stats.users ?? '—')} meta="Registered accounts" tone="green" />
               <StatCard icon={Building} label="Venues" value={loading ? '—' : stats.venues} meta="From venues API" tone="amber" />
-              <StatCard icon={CreditCard} label="Demo revenue" value={`₹${stats.revenue.toLocaleString('en-IN')}`} meta="Confirmed demo payments (first 10 events)" tone="blue" />
+              <StatCard icon={CreditCard} label="Demo revenue" value={`₹${stats.revenue.toLocaleString('en-IN')}`} meta="Confirmed demo payments (current filter)" tone="blue" />
             </div>
             {categoryChart.length === 0 ? (
               <Empty icon={BarChart3} title="No chart data" text="Events by category will chart here once events exist." />
