@@ -531,13 +531,7 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
     )
 
 
-def confirm_pending_registration_payment(
-    db: Session, *, registration_id: int, actor: User
-) -> Registration:
-    """Mark a pending paid registration as confirmed after verified payment.
-
-    This is an internal/service hook; no payment gateway is integrated yet.
-    """
+def _load_registration_with_tickets(db: Session, registration_id: int) -> Registration:
     reg = db.scalar(
         select(Registration)
         .options(selectinload(Registration.tickets))
@@ -545,14 +539,11 @@ def confirm_pending_registration_payment(
     )
     if reg is None:
         raise AppError("Registration not found", status_code=404, code="not_found")
+    return reg
+
+
+def _confirm_pending_registration(db: Session, reg: Registration) -> Registration:
     event = _event_or_404(db, reg.event_id)
-    _assert_can_manage_event(event, actor)
-    if reg.status != RegistrationStatus.PENDING.value:
-        raise AppError(
-            "Only pending registrations can be confirmed",
-            status_code=409,
-            code="conflict",
-        )
     now = _utcnow()
     if reg.expires_at and _ensure_aware(reg.expires_at) <= now:
         reg.status = RegistrationStatus.EXPIRED.value
@@ -569,6 +560,75 @@ def confirm_pending_registration_payment(
     db.commit()
     db.refresh(reg)
     return reg
+
+
+def confirm_pending_registration_payment(
+    db: Session, *, registration_id: int, actor: User
+) -> Registration:
+    """Mark a pending paid registration as confirmed after verified payment.
+
+    Organizer/admin hook used by management flows; attendees use
+    :func:`pay_demo_registration` for the simulated checkout payment.
+    """
+    reg = _load_registration_with_tickets(db, registration_id)
+    event = _event_or_404(db, reg.event_id)
+    _assert_can_manage_event(event, actor)
+    if reg.status != RegistrationStatus.PENDING.value:
+        raise AppError(
+            "Only pending registrations can be confirmed",
+            status_code=409,
+            code="conflict",
+        )
+    return _confirm_pending_registration(db, reg)
+
+
+def pay_demo_registration(
+    db: Session, *, registration_id: int, actor: User, outcome: str
+) -> Registration:
+    """Apply a simulated payment outcome to the caller's own registration.
+
+    * ``success`` — pending → confirmed and tickets are issued exactly
+      once. Repeating a successful payment is idempotent (returns the
+      confirmed registration without issuing duplicate tickets).
+    * ``failed`` / ``cancelled`` — pending → cancelled via the normal
+      cancellation path (seats released, waitlist promoted, no tickets).
+      Repeating it on an already-cancelled registration is idempotent.
+
+    Inventory was already reserved atomically at registration time, so
+    confirming never decrements seats a second time. Only the booking
+    owner (or an administrator) may submit a payment outcome.
+    """
+    reg = _load_registration_with_tickets(db, registration_id)
+    if not (actor.role == UserRole.ADMIN.value or reg.user_id == actor.id):
+        raise AppError("Insufficient permissions", status_code=403, code="forbidden")
+
+    if outcome == "success":
+        if reg.status == RegistrationStatus.CONFIRMED.value:
+            return reg
+        if reg.status != RegistrationStatus.PENDING.value:
+            raise AppError(
+                "Only a pending registration can be paid",
+                status_code=409,
+                code="conflict",
+            )
+        return _confirm_pending_registration(db, reg)
+
+    # failed / cancelled demo payment
+    if reg.status == RegistrationStatus.CONFIRMED.value:
+        raise AppError(
+            "A confirmed registration cannot be marked as failed",
+            status_code=409,
+            code="conflict",
+        )
+    if reg.status == RegistrationStatus.CANCELLED.value:
+        return reg
+    if reg.status != RegistrationStatus.PENDING.value:
+        raise AppError(
+            "Only a pending registration can fail payment",
+            status_code=409,
+            code="conflict",
+        )
+    return cancel_registration(db, registration_id=registration_id, actor=actor)
 
 
 def list_my_registrations(db: Session, *, user: User) -> list[Registration]:

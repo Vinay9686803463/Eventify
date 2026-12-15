@@ -47,11 +47,13 @@ export function getEventLocation(event) {
   return 'Location to be announced'
 }
 
+const IST = 'Asia/Kolkata'
+
 export function formatEventDate(value) {
   if (!value) return 'Date to be announced'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return String(value)
-  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: IST })
 }
 
 export function formatEventTime(start, end) {
@@ -59,7 +61,7 @@ export function formatEventTime(start, end) {
     if (!v) return null
     const d = new Date(v)
     if (Number.isNaN(d.getTime())) return null
-    return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })
+    return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: IST })
   }
   const s = fmt(start)
   const e = fmt(end)
@@ -71,9 +73,17 @@ export function formatDateRange(start, end) {
   if (!start) return 'Date to be announced'
   const s = new Date(start)
   if (Number.isNaN(s.getTime())) return String(start)
-  const date = s.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })
+  const dateFmt = { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric', timeZone: IST }
+  const startDate = s.toLocaleDateString('en-IN', dateFmt)
+  const e = end ? new Date(end) : null
+  const sameDay = e && !Number.isNaN(e.getTime())
+    && s.toLocaleDateString('en-IN', { timeZone: IST }) === e.toLocaleDateString('en-IN', { timeZone: IST })
+  if (e && !Number.isNaN(e.getTime()) && !sameDay) {
+    const endDate = e.toLocaleDateString('en-IN', dateFmt)
+    return `${startDate} — ${endDate}`
+  }
   const time = formatEventTime(start, end)
-  return time ? `${date} • ${time}` : date
+  return time ? `${startDate} • ${time}` : startDate
 }
 
 export function formatPrice(event) {
@@ -90,8 +100,10 @@ export function formatPrice(event) {
 }
 
 export function isEventLive(event, now = new Date()) {
-  const start = event?.start_date ? new Date(event.start_date) : null
-  const end = event?.end_date ? new Date(event.end_date) : null
+  const rawStart = event?.start_datetime || event?.start_date || event?.start_time
+  const start = rawStart ? new Date(rawStart) : null
+  const rawEnd = event?.end_datetime || event?.end_date || event?.end_time
+  const end = rawEnd ? new Date(rawEnd) : null
   if (!start || Number.isNaN(start.getTime())) return false
   if (end && !Number.isNaN(end.getTime())) return start <= now && now <= end
   // If no end date, consider live only within 6 hours of start
@@ -100,13 +112,15 @@ export function isEventLive(event, now = new Date()) {
 }
 
 export function isUpcoming(event, now = new Date()) {
-  const start = event?.start_date ? new Date(event.start_date) : null
+  const rawStart = event?.start_datetime || event?.start_date || event?.start_time
+  const start = rawStart ? new Date(rawStart) : null
   if (!start || Number.isNaN(start.getTime())) return true
   return start >= now
 }
 
 export function getEventStartMs(event) {
-  const d = event?.start_date ? new Date(event.start_date) : null
+  const raw = event?.start_datetime || event?.start_date || event?.start_time
+  const d = raw ? new Date(raw) : null
   return d && !Number.isNaN(d.getTime()) ? d.getTime() : Number.MAX_SAFE_INTEGER
 }
 
@@ -122,4 +136,41 @@ export function safeText(v, fallback = '') {
   if (v === null || v === undefined) return fallback
   const s = String(v).trim()
   return s || fallback
+}
+
+
+export function normalizeEvent(e) {
+  if (!e || typeof e !== 'object') return null
+  const venue = e.venue || {}
+  const category = e.category || {}
+  const organizer = e.organizer || {}
+  return {
+    ...e,
+    id: e.id ?? e.event_id,
+    title: e.title || e.name || 'Untitled event',
+    description: e.description || e.short_description || '',
+    start_date: e.start_datetime || e.start_time || e.start_date,
+    end_date: e.end_datetime || e.end_time || e.end_date,
+    city: e.city || venue.city || '',
+    venue_name: e.venue_name || venue.name || '',
+    venue,
+    category,
+    category_name:
+      e.category_name ||
+      category.name ||
+      (typeof e.category === 'string' ? e.category : '') ||
+      'Event',
+    banner_url: e.banner_url || e.image_url || e.cover_image || e.image || '',
+    ticket_price: e.ticket_price ?? e.base_price ?? e.min_price ?? null,
+    min_price: e.min_price ?? e.ticket_price ?? e.base_price ?? null,
+    is_free: e.is_free ?? (Number(e.ticket_price ?? e.base_price ?? 0) === 0),
+    organizer_name:
+      e.organizer_name ||
+      organizer.full_name ||
+      organizer.name ||
+      organizer.organization_name ||
+      'Event organizer',
+    available_seats: e.available_seats ?? null,
+    capacity: e.capacity ?? null,
+  }
 }

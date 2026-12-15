@@ -6,6 +6,8 @@ import ErrorBoundary from './components/ErrorBoundary'
 import HomePage from './pages/public/HomePage'
 import ExplorePage from './pages/public/EventsPage'
 import EventDetailsPage from './pages/public/EventDetailsPage'
+import CheckoutPage from './pages/public/CheckoutPage'
+import BookingConfirmationPage from './pages/public/BookingConfirmationPage'
 import LoginPage from './pages/auth/LoginPage'
 import RegisterPage from './pages/auth/RegisterPage'
 import AttendeeDashboard from './pages/attendee/DashboardPage'
@@ -57,6 +59,8 @@ export default function App() {
         <Route path="/" element={<SiteLayout><HomePage /></SiteLayout>} />
         <Route path="/explore" element={<SiteLayout><ExplorePage /></SiteLayout>} />
         <Route path="/event/:id" element={<SiteLayout><EventDetailsPage /></SiteLayout>} />
+        <Route path="/checkout" element={<ProtectedRoute><SiteLayout><CheckoutPage /></SiteLayout></ProtectedRoute>} />
+        <Route path="/booking-confirmation/:registrationId" element={<ProtectedRoute><SiteLayout><BookingConfirmationPage /></SiteLayout></ProtectedRoute>} />
 
         <Route path="/login" element={<PublicOnlyRoute><SiteLayout><LoginPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/register" element={<PublicOnlyRoute><SiteLayout><RegisterPage /></SiteLayout></PublicOnlyRoute>} />

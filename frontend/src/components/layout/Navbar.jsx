@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
-import { Menu, X, CalendarDays, ChevronDown, User, LogOut, LayoutDashboard, Plus } from 'lucide-react'
+import { Menu, X, CalendarDays, ChevronDown, User, LogOut, LayoutDashboard, Plus, Ticket, TicketCheck } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
 const navItems = [
@@ -105,6 +105,12 @@ export default function Navbar() {
                 <div className="dropdown" role="menu">
                   <Link to={dashboardPath} className="dropdown-item" role="menuitem" onClick={() => setUserMenuOpen(false)}>
                     <LayoutDashboard size={16} /> Dashboard
+                  </Link>
+                  <Link to="/attendee" className="dropdown-item" role="menuitem" onClick={() => setUserMenuOpen(false)}>
+                    <Ticket size={16} /> My Bookings
+                  </Link>
+                  <Link to="/attendee" className="dropdown-item" role="menuitem" onClick={() => setUserMenuOpen(false)}>
+                    <TicketCheck size={16} /> My Tickets
                   </Link>
                   <Link to="/attendee/profile" className="dropdown-item" role="menuitem" onClick={() => setUserMenuOpen(false)}>
                     <User size={16} /> Profile

@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -57,6 +58,19 @@ class RegistrationCreate(BaseModel):
 
     ticket_type_id: int | None = None
     quantity: int = Field(default=1, ge=1, le=20)
+
+
+class DemoPaymentRequest(BaseModel):
+    """Simulated (demo) payment outcome for a pending paid registration.
+
+    No real payment data is collected or stored. The outcome drives the
+    server-side state transition only: success confirms the booking and
+    issues tickets; failed/cancelled cancels it and releases inventory.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["success", "failed", "cancelled"]
 
 
 class RegistrationResponse(BaseModel):

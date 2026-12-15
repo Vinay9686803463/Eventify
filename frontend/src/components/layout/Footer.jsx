@@ -1,13 +1,18 @@
 import { Link } from 'react-router-dom'
 import { CalendarDays, Mail, MapPin, Globe } from 'lucide-react'
+import { useAuth } from '../../context/AuthContext'
+
+function dashboardPathForRole(role) {
+  if (role === 'admin') return '/admin'
+  if (role === 'organizer') return '/organizer'
+  return '/attendee'
+}
 
 const footerLinks = {
   platform: [
     { label: 'Home', to: '/' },
     { label: 'Explore Events', to: '/explore' },
     { label: 'Categories', to: '/explore?view=categories' },
-    { label: 'Sign In', to: '/login' },
-    { label: 'Register', to: '/register' },
   ],
   categories: [
     { label: 'Music', to: '/explore?category=music' },
@@ -29,6 +34,19 @@ const socials = [
 ]
 
 export default function Footer() {
+  const { user } = useAuth()
+  const dashboardPath = dashboardPathForRole(user?.role)
+  const accountLinks = user
+    ? [
+        { label: 'My Dashboard', to: dashboardPath },
+        { label: 'My Bookings', to: '/attendee' },
+        { label: 'My Tickets', to: '/attendee' },
+        { label: 'Profile', to: '/attendee/profile' },
+      ]
+    : [
+        { label: 'Sign In', to: '/login' },
+        { label: 'Register', to: '/register' },
+      ]
   return (
     <footer className="footer">
       <div className="container">
@@ -56,6 +74,7 @@ export default function Footer() {
             <h4>Platform</h4>
             <ul>
               {footerLinks.platform.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
+              {accountLinks.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
             </ul>
           </div>
 
@@ -86,8 +105,17 @@ export default function Footer() {
           <p>© {new Date().getFullYear()} Eventify. All rights reserved.</p>
           <div className="footer-bottom-links">
             <Link to="/explore">Explore</Link>
-            <Link to="/login">Sign in</Link>
-            <Link to="/register">Create account</Link>
+            {user ? (
+              <>
+                <Link to={dashboardPath}>My Dashboard</Link>
+                <Link to="/attendee/profile">Profile</Link>
+              </>
+            ) : (
+              <>
+                <Link to="/login">Sign in</Link>
+                <Link to="/register">Create account</Link>
+              </>
+            )}
           </div>
         </div>
       </div>

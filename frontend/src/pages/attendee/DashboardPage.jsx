@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import {
   Bell,
   Calendar,
+  CreditCard,
   CalendarCheck2,
   Compass,
   Heart,
@@ -20,7 +21,9 @@ const NAV = [
   { key: 'overview', label: 'Overview', icon: Home },
   { key: 'explore', label: 'Explore Events', icon: Compass },
   { key: 'registrations', label: 'My Registrations', icon: CalendarCheck2 },
+  { key: 'bookings', label: 'My Bookings', icon: Ticket },
   { key: 'tickets', label: 'My Tickets', icon: Ticket },
+  { key: 'payments', label: 'Payment History', icon: CreditCard },
   { key: 'saved', label: 'Saved Events', icon: Heart },
   { key: 'notifications', label: 'Notifications', icon: Bell },
   { key: 'profile', label: 'My Profile', icon: User },
@@ -59,6 +62,7 @@ export default function AttendeeDashboard() {
   const [registrations, setRegistrations] = useState([])
   const [tickets, setTickets] = useState([])
   const [recommended, setRecommended] = useState([])
+  const [eventTitles, setEventTitles] = useState({})
   const [savedIds] = useState(() => {
     try { return JSON.parse(localStorage.getItem('eventify_saved_events') || '[]') } catch { return [] }
   })
@@ -76,7 +80,23 @@ export default function AttendeeDashboard() {
         ])
 
         if (!mounted) return
-        if (regRes.status === 'fulfilled') setRegistrations(normalizeList(regRes.value?.data))
+        if (regRes.status === 'fulfilled') {
+          const regs = normalizeList(regRes.value?.data)
+          setRegistrations(regs)
+          const ids = [...new Set(regs.map((r) => r.event_id).filter(Boolean))]
+          if (ids.length > 0) {
+            const results = await Promise.allSettled(ids.map((id) => eventsApi.detail(id)))
+            if (!mounted) return
+            const titles = {}
+            results.forEach((res, i) => {
+              if (res.status === 'fulfilled') {
+                const ev = res.value?.data?.event || res.value?.data
+                if (ev?.title) titles[ids[i]] = ev.title
+              }
+            })
+            setEventTitles(titles)
+          }
+        }
         if (ticketRes.status === 'fulfilled') setTickets(normalizeList(ticketRes.value?.data))
         if (recRes.status === 'fulfilled') setRecommended(normalizeList(recRes.value?.data).slice(0, 4))
 
@@ -256,7 +276,7 @@ export default function AttendeeDashboard() {
                   <tbody>
                     {registrations.map((r) => (
                       <tr key={r.id}>
-                        <td className="db-table-primary">{r.event?.title || r.event_title || 'Event'}</td>
+                        <td className="db-table-primary">{r.event?.title || eventTitles[r.event_id] || r.event_title || 'Event'}</td>
                         <td>{formatEventDate(r.event?.start_time || r.event?.start_datetime || r.event_start_time)}</td>
                         <td className="db-table-muted">{getEventLocation(r.event || r)}</td>
                         <td><span className={`db-badge ${r.status === 'cancelled' ? 'red' : 'green'}`}>{r.status || 'registered'}</span></td>
@@ -286,9 +306,69 @@ export default function AttendeeDashboard() {
                     {tickets.map((t) => (
                       <tr key={t.id}>
                         <td className="db-table-primary">{t.ticket_code || t.ticket_number || `#${t.id}`}</td>
-                        <td>{t.event?.title || t.event_title || '—'}</td>
+                        <td>{t.event?.title || eventTitles[registrations.find((r) => r.id === t.registration_id)?.event_id] || t.event_title || '—'}</td>
                         <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.status || 'active'}</span></td>
                         <td className="db-table-muted">{t.created_at ? formatEventDate(t.created_at) : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'bookings' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">My bookings</h2><p className="db-panel-subtitle">All your event bookings and their current status.</p></div>
+          </div>
+          <div className="db-panel-body">
+            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : registrations.length === 0 ? (
+              <Empty icon={Ticket} title="No bookings yet" text="When you book tickets, they will appear here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Explore events</Link>} />
+            ) : (
+              <div className="db-table-wrap">
+                <table className="db-table">
+                  <thead><tr><th>Booking</th><th>Event</th><th>Tickets</th><th>Total</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {registrations.map((r) => (
+                      <tr key={r.id}>
+                        <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
+                        <td>{r.event?.title || eventTitles[r.event_id] || 'Event'}</td>
+                        <td>{r.quantity || 1}</td>
+                        <td>{Number(r.total_amount) === 0 ? 'Free' : `₹${Number(r.total_amount || 0).toLocaleString('en-IN')}`}</td>
+                        <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'payments' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">Payment history</h2><p className="db-panel-subtitle">Demo payments for your bookings. No real charges are made.</p></div>
+          </div>
+          <div className="db-panel-body">
+            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : registrations.filter((r) => Number(r.total_amount) > 0).length === 0 ? (
+              <Empty icon={CreditCard} title="No payments yet" text="Completed demo payments for paid events will appear here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Explore events</Link>} />
+            ) : (
+              <div className="db-table-wrap">
+                <table className="db-table">
+                  <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>Amount</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {registrations.filter((r) => Number(r.total_amount) > 0).map((r) => (
+                      <tr key={r.id}>
+                        <td>{r.registered_at ? formatEventDate(r.registered_at) : '—'}</td>
+                        <td>{r.event?.title || eventTitles[r.event_id] || 'Event'}</td>
+                        <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
+                        <td>₹{Number(r.total_amount || 0).toLocaleString('en-IN')}</td>
+                        <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>
                       </tr>
                     ))}
                   </tbody>

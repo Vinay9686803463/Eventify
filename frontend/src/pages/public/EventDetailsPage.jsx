@@ -1,29 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
-import { Calendar, MapPin, Clock, ArrowLeft, Heart, Share2, User, Tag, Minus, Plus, ShieldCheck, Ticket } from 'lucide-react'
+import {
+  Calendar, MapPin, Clock, ArrowLeft, Heart, Share2, User, Tag,
+  Minus, Plus, ShieldCheck, Ticket, AlertCircle, Loader2,
+} from 'lucide-react'
 import { eventsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import EmptyState from '../../components/ui/EmptyState'
-import { formatDateRange, formatPrice, getEventImage, getEventLocation, normalizeList } from '../../utils/eventUtils'
+import {
+  formatDateRange, formatEventDate, getEventImage,
+  getEventLocation, normalizeEvent, normalizeList,
+} from '../../utils/eventUtils'
 
-function normalizeEvent(e) {
-  if (!e) return null
-  return {
-    ...e,
-    id: e.id ?? e.event_id,
-    title: e.title || e.name || 'Untitled event',
-    description: e.description || '',
-    start_date: e.start_date || e.start_time || e.date,
-    end_date: e.end_date || e.end_time,
-    city: e.city || e.venue?.city || '',
-    venue_name: e.venue_name || e.venue?.name || '',
-    category_name: e.category_name || e.category?.name || e.category || 'Event',
-    banner_url: e.banner_url || e.image_url || e.cover_image || e.image || '',
-    min_price: e.min_price ?? e.price ?? e.ticket_price ?? null,
-    is_free: e.is_free ?? (Number(e.min_price ?? e.price ?? 0) === 0),
-    organizer_name: e.organizer_name || e.organizer?.full_name || e.organizer?.name || 'Event organizer',
-    available_seats: e.available_seats ?? e.capacity ?? null,
-  }
+const MAX_QTY = 20 // matches backend RegistrationCreate quantity limit (le=20)
+
+function inr(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return n === 0 ? 'Free' : `₹${n.toLocaleString('en-IN')}`
 }
 
 export default function EventDetailsPage() {
@@ -31,11 +25,18 @@ export default function EventDetailsPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const [event, setEvent] = useState(null)
+  const [ticketTypes, setTicketTypes] = useState([])
   const [loading, setLoading] = useState(true)
+  const [typesLoading, setTypesLoading] = useState(true)
+  const [typesError, setTypesError] = useState('')
   const [error, setError] = useState('')
-  const [qty, setQty] = useState(1)
-  const [fav, setFav] = useState(false)
   const [notice, setNotice] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [fav, setFav] = useState(false)
+
+  const [selectedTypeId, setSelectedTypeId] = useState(null)
+  const [quantity, setQuantity] = useState(1)
 
   useEffect(() => {
     let mounted = true
@@ -43,14 +44,12 @@ export default function EventDetailsPage() {
       setLoading(true)
       setError('')
       try {
-        // Try direct fetch
         const res = await eventsApi.detail(id)
         const data = res?.data?.event || res?.data
         if (mounted) setEvent(normalizeEvent(data))
       } catch {
-        // Fallback: fetch list and find by id (handles APIs that don't support /events/:id)
         try {
-          const listRes = await eventsApi.list({ status: 'published' })
+          const listRes = await eventsApi.list({ status: 'published', page_size: 100 })
           const list = normalizeList(listRes?.data).map(normalizeEvent)
           const found = list.find((e) => String(e?.id) === String(id))
           if (mounted) {
@@ -74,39 +73,100 @@ export default function EventDetailsPage() {
     return () => { mounted = false }
   }, [id])
 
-  const priceNumber = useMemo(() => {
-    if (!event) return 0
-    if (event.is_free) return 0
-    const n = Number(event.min_price ?? event.price ?? 0)
-    return Number.isFinite(n) ? n : 0
-  }, [event])
+  // Load ticket types once we know the numeric event id.
+  useEffect(() => {
+    if (!event?.id) return
+    let mounted = true
+    const loadTypes = async () => {
+      setTypesLoading(true)
+      setTypesError('')
+      try {
+        const res = await eventsApi.ticketTypes(event.id)
+        const types = normalizeList(res?.data).filter((t) => t.is_active !== false)
+        if (!mounted) return
+        setTicketTypes(types)
+        if (types.length > 0) {
+          const firstAvailable = types.find((t) => Number(t.price) >= 0)
+          setSelectedTypeId((firstAvailable || types[0]).id)
+        }
+      } catch (err) {
+        console.warn('Ticket types load failed:', err?.message || err)
+        if (mounted) setTypesError('Could not load ticket options right now.')
+      } finally {
+        if (mounted) setTypesLoading(false)
+      }
+    }
+    loadTypes()
+    return () => { mounted = false }
+  }, [event?.id])
 
-  const total = priceNumber * qty
-  const priceLabel = formatPrice(event || {})
+  const selectedType = useMemo(
+    () => ticketTypes.find((t) => t.id === selectedTypeId) || null,
+    [ticketTypes, selectedTypeId]
+  )
+
+  const typeRemaining = useMemo(() => {
+    if (!selectedType) return null
+    // Availability is enforced server-side; this is only a display estimate
+    // derived from the event-level seat count when type inventory is unknown.
+    const seats = event?.available_seats
+    const typeQty = selectedType.quantity
+    if (typeof typeQty === 'number') return typeQty
+    return typeof seats === 'number' ? seats : null
+  }, [selectedType, event?.available_seats])
+
+  const maxQty = Math.min(MAX_QTY, typeRemaining ?? MAX_QTY)
+  const clampedQty = Math.max(1, Math.min(quantity, Math.max(1, maxQty)))
+  const unitPrice = selectedType ? Number(selectedType.price) || 0
+    : Number(event?.ticket_price ?? event?.min_price ?? 0) || 0
+  const estimatedTotal = unitPrice * clampedQty
+  const isSoldOut = event?.available_seats != null && Number(event.available_seats) <= 0
+  const isFreeSelection = unitPrice === 0
 
   const handleShare = async () => {
     const url = window.location.href
     try {
-      if (navigator.share) {
-        await navigator.share({ title: event?.title || 'Eventify event', url })
-      } else {
+      if (navigator.share) await navigator.share({ title: event?.title || 'Eventify event', url })
+      else {
         await navigator.clipboard.writeText(url)
         setNotice('Link copied to clipboard.')
         setTimeout(() => setNotice(''), 2500)
       }
-    } catch {
-      // user cancelled share
+    } catch { /* user cancelled share */ }
+  }
+
+  const requireLogin = () => {
+    navigate('/login', { state: { from: { pathname: `/event/${id}` } } })
+  }
+
+  const handleFreeRegister = async () => {
+    if (!user) return requireLogin()
+    setBusy(true)
+    setActionError('')
+    try {
+      const payload = { quantity: clampedQty }
+      if (selectedType?.id != null) payload.ticket_type_id = selectedType.id
+      const res = await eventsApi.register(event.id, payload)
+      const registrationId = res?.data?.id
+      if (registrationId) navigate(`/booking-confirmation/${registrationId}`)
+      else navigate('/attendee')
+    } catch (err) {
+      const msg = err?.response?.data?.detail
+      setActionError(typeof msg === 'string' ? msg : 'Registration could not be completed. Please try again.')
+    } finally {
+      setBusy(false)
     }
   }
 
-  const handleBooking = () => {
-    if (!user) {
-      navigate('/login', { state: { from: { pathname: `/event/${id}` } } })
-      return
-    }
-    // Booking endpoint exists in backend; full checkout flow depends on ticket type selection.
-    // We route logged-in users to their dashboard area rather than faking a confirmed booking.
-    setNotice('Booking is available from your account. Please use the event registration flow from your dashboard while ticket selection is being finalized.')
+  const handleProceedToCheckout = () => {
+    if (!user) return requireLogin()
+    navigate('/checkout', {
+      state: {
+        eventId: event.id,
+        ticketTypeId: selectedType?.id ?? null,
+        quantity: clampedQty,
+      },
+    })
   }
 
   if (loading) {
@@ -161,7 +221,7 @@ export default function EventDetailsPage() {
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 10 }}>
-                <button type="button" className={`icon-btn ${fav ? 'active' : ''}`} aria-label="Save event" aria-pressed={fav} onClick={() => setFav((v) => !v)} style={fav ? { color: '#E11D48', borderColor: '#FECDD3', background: '#FFF1F2' } : undefined}>
+                <button type="button" className="icon-btn" aria-label="Save event" aria-pressed={fav} onClick={() => setFav((v) => !v)} style={fav ? { color: '#E11D48', borderColor: '#FECDD3', background: '#FFF1F2' } : undefined}>
                   <Heart size={18} fill={fav ? 'currentColor' : 'none'} />
                 </button>
                 <button type="button" className="icon-btn" aria-label="Share event" onClick={handleShare}>
@@ -174,7 +234,7 @@ export default function EventDetailsPage() {
 
             <div className="detail-meta-grid">
               <div className="detail-meta-item">
-                <div className="detail-meta-label">Date & time</div>
+                <div className="detail-meta-label">Date &amp; time</div>
                 <div className="detail-meta-value" style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
                   <Calendar size={18} style={{ color: 'var(--primary)', marginTop: 2, flexShrink: 0 }} />
                   <span>{dateRange}</span>
@@ -198,7 +258,13 @@ export default function EventDetailsPage() {
                 <div className="detail-meta-label">Availability</div>
                 <div className="detail-meta-value" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                   <Ticket size={18} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                  <span>{event.available_seats != null ? `${event.available_seats} seats available` : 'See ticket options'}</span>
+                  <span>
+                    {isSoldOut
+                      ? 'Sold out'
+                      : event.available_seats != null
+                        ? `${event.available_seats} seats available`
+                        : 'Tickets available'}
+                  </span>
                 </div>
               </div>
             </div>
@@ -214,37 +280,109 @@ export default function EventDetailsPage() {
           <aside className="booking-card">
             <p style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 8 }}>Get tickets</p>
             <div className="booking-price">
-              {priceLabel}
-              {priceLabel !== 'Free' && <span>/ ticket</span>}
+              {inr(unitPrice)}
+              {unitPrice > 0 && <span>/ ticket</span>}
             </div>
+
+            {typesLoading ? (
+              <p style={{ marginTop: 20, color: 'var(--text-muted)', display: 'flex', gap: 8, alignItems: 'center' }}>
+                <Loader2 size={16} className="animate-spin" /> Loading ticket options…
+              </p>
+            ) : typesError ? (
+              <div className="alert alert-error" style={{ marginTop: 20, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{typesError}</span>
+              </div>
+            ) : ticketTypes.length > 0 ? (
+              <div style={{ marginTop: 20 }}>
+                <p className="field-label">Ticket type</p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {ticketTypes.map((t) => {
+                    const selected = t.id === selectedTypeId
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => { setSelectedTypeId(t.id); setQuantity(1) }}
+                        aria-pressed={selected}
+                        style={{
+                          textAlign: 'left', width: '100%', padding: '12px 14px', borderRadius: 12,
+                          border: `1px solid ${selected ? 'var(--primary)' : 'var(--border)'}`,
+                          background: selected ? 'var(--lavender)' : '#fff',
+                          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12,
+                        }}
+                      >
+                        <span>
+                          <span style={{ display: 'block', fontWeight: 600, fontSize: 15 }}>{t.name}</span>
+                          {t.description && <span style={{ display: 'block', fontSize: 13, color: 'var(--text-muted)', marginTop: 2 }}>{t.description}</span>}
+                        </span>
+                        <span style={{ fontWeight: 700, color: unitPrice && Number(t.price) === 0 ? '#059669' : 'var(--text)', whiteSpace: 'nowrap' }}>
+                          {inr(t.price)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p style={{ marginTop: 16, fontSize: 14, color: 'var(--text-muted)' }}>
+                General admission — {inr(event.ticket_price ?? event.min_price)}
+              </p>
+            )}
 
             <div style={{ margin: '20px 0', padding: '16px 0', borderTop: '1px solid var(--border-light)', borderBottom: '1px solid var(--border-light)' }}>
               <div className="booking-row">
                 <span style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 8 }}><Calendar size={15} /> Date</span>
-                <span style={{ fontWeight: 600, textAlign: 'right' }}>{formatDateRange(event.start_date, null).split('•')[0].trim()}</span>
+                <span style={{ fontWeight: 600, textAlign: 'right' }}>{formatEventDate(event.start_date)}</span>
               </div>
               <div className="booking-row">
-                <span style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 8 }}><Clock size={15} /> Time</span>
-                <span style={{ fontWeight: 600 }}>{formatDateRange(event.start_date, event.end_date).includes('•') ? formatDateRange(event.start_date, event.end_date).split('•').slice(1).join('•').trim() : 'TBA'}</span>
+                <span style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 8 }}><Clock size={15} /> Time (IST)</span>
+                <span style={{ fontWeight: 600, textAlign: 'right' }}>{dateRange}</span>
               </div>
               <div className="booking-row" style={{ alignItems: 'center' }}>
                 <span style={{ color: 'var(--text-muted)' }}>Quantity</span>
                 <div className="qty-control">
-                  <button type="button" className="qty-btn" aria-label="Decrease quantity" onClick={() => setQty((q) => Math.max(1, q - 1))} disabled={qty <= 1}><Minus size={16} /></button>
-                  <span className="qty-value">{qty}</span>
-                  <button type="button" className="qty-btn" aria-label="Increase quantity" onClick={() => setQty((q) => Math.min(10, q + 1))} disabled={qty >= 10}><Plus size={16} /></button>
+                  <button type="button" className="qty-btn" aria-label="Decrease quantity" onClick={() => setQuantity((q) => Math.max(1, q - 1))} disabled={clampedQty <= 1}><Minus size={16} /></button>
+                  <span className="qty-value">{clampedQty}</span>
+                  <button type="button" className="qty-btn" aria-label="Increase quantity" onClick={() => setQuantity((q) => Math.min(MAX_QTY, q + 1))} disabled={clampedQty >= maxQty}><Plus size={16} /></button>
                 </div>
               </div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>
+                Max {MAX_QTY} tickets per booking. Final price and availability are confirmed by the server at checkout.
+              </p>
             </div>
 
             <div className="booking-total">
               <span>Total</span>
-              <span style={{ color: 'var(--primary)', fontSize: 22 }}>{total === 0 ? 'Free' : `₹${total.toLocaleString('en-IN')}`}</span>
+              <span style={{ color: 'var(--primary)', fontSize: 22 }}>{estimatedTotal === 0 ? 'Free' : `₹${estimatedTotal.toLocaleString('en-IN')}`}</span>
             </div>
 
-            <button type="button" className="btn btn-primary btn-block" style={{ marginTop: 18, padding: '14px 20px' }} onClick={handleBooking}>
-              {user ? 'Book Now' : 'Sign in to Book'}
-            </button>
+            {actionError && (
+              <div className="alert alert-error" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{actionError}</span>
+              </div>
+            )}
+
+            {isSoldOut ? (
+              <button type="button" className="btn btn-secondary btn-block" disabled style={{ marginTop: 18, padding: '14px 20px' }}>
+                Sold out
+              </button>
+            ) : isFreeSelection ? (
+              <button type="button" className="btn btn-primary btn-block" style={{ marginTop: 18, padding: '14px 20px' }} onClick={handleFreeRegister} disabled={busy || typesLoading}>
+                {busy ? 'Registering…' : user ? 'Register Free' : 'Sign in to Register'}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary btn-block" style={{ marginTop: 18, padding: '14px 20px' }} onClick={handleProceedToCheckout} disabled={typesLoading}>
+                {user ? 'Proceed to Checkout' : 'Sign in to Checkout'}
+              </button>
+            )}
+
+            {!user && !isSoldOut && (
+              <p style={{ marginTop: 12, fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
+                New to Eventify? <Link to="/register" style={{ color: 'var(--primary)', fontWeight: 600 }}>Create an account</Link>
+              </p>
+            )}
 
             <p style={{ marginTop: 14, fontSize: 12, color: 'var(--text-muted)', display: 'flex', gap: 8, alignItems: 'flex-start', lineHeight: 1.6 }}>
               <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: 1, color: '#059669' }} />
