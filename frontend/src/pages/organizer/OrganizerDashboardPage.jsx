@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertCircle,
+  Camera,
+  CameraOff,
   BarChart3,
   Calendar,
   CalendarPlus,
@@ -13,12 +15,15 @@ import {
   ScanLine,
   Settings,
   ShieldCheck,
+  SwitchCamera,
   Ticket,
+  Upload,
   User,
   Users,
 } from 'lucide-react'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { attendanceApi, organizerApi } from '../../api/client'
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { attendanceApi, categoriesApi, eventsApi, organizerApi, venuesApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
@@ -66,10 +71,113 @@ function QrScannerPanel({ events }) {
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(null)
   const [history, setHistory] = useState([])
-
+  const [cameraOn, setCameraOn] = useState(false)
+  const [cameraBusy, setCameraBusy] = useState(false)
+  const [cameraError, setCameraError] = useState('')
+  const [facingMode, setFacingMode] = useState('environment')
+  const [detected, setDetected] = useState(false)
+  const [confirmingCheckIn, setConfirmingCheckIn] = useState(false)
+  const scannerRef = useRef(null)
+  const scanHandledRef = useRef(false)
   const effectiveEventId = eventId || (events.length > 0 ? String(events[0].id) : '')
 
   const pushHistory = (entry) => setHistory((h) => [entry, ...h].slice(0, 8))
+
+  const stopCamera = useCallback(async () => {
+    const scanner = scannerRef.current
+    scannerRef.current = null
+    scanHandledRef.current = false
+    setCameraOn(false)
+    setCameraBusy(false)
+    if (scanner) {
+      try {
+        await scanner.stop()
+      } catch {
+        // Scanner may already be stopped.
+      }
+      try {
+        scanner.clear()
+      } catch {
+        // Nothing to clear.
+      }
+    }
+  }, [])
+
+  // Stop camera streams when leaving the scanner panel / page.
+  useEffect(() => () => { stopCamera() }, [stopCamera])
+
+  const handleDecoded = useCallback((decodedText) => {
+    if (scanHandledRef.current) return
+    scanHandledRef.current = true
+    setToken(decodedText.trim())
+    setDetected(true)
+    setConfirmingCheckIn(false)
+    setResult({
+      tone: 'warn',
+      title: 'QR code detected',
+      message: 'Token captured from camera. Verify it, or press Check in ticket and confirm to admit this attendee.',
+    })
+    stopCamera()
+  }, [stopCamera])
+
+  const startCamera = async (mode = facingMode) => {
+    setCameraError('')
+    setCameraBusy(true)
+    setDetected(false)
+    try {
+      const { Html5Qrcode } = await import('html5-qrcode')
+      if (!scannerRef.current) {
+        scannerRef.current = new Html5Qrcode('qr-reader')
+      }
+      await scannerRef.current.start(
+        { facingMode: mode },
+        { fps: 10, qrbox: { width: 250, height: 250 } },
+        (decodedText) => handleDecoded(decodedText),
+        () => { /* per-frame decode failures are expected; keep scanning */ }
+      )
+      scanHandledRef.current = false
+      setCameraOn(true)
+    } catch (err) {
+      const name = err?.name || ''
+      let message = 'Camera could not be started. Check permissions and try again, or paste the token manually.'
+      if (name === 'NotAllowedError' || /permission|denied/i.test(String(err))) {
+        message = 'Camera permission was denied. Allow camera access in your browser settings, or paste the token manually.'
+      } else if (name === 'NotFoundError' || /no camera|not found/i.test(String(err))) {
+        message = 'No camera was found on this device. You can upload a QR image or paste the token manually.'
+      }
+      setCameraError(message)
+      setCameraOn(false)
+    } finally {
+      setCameraBusy(false)
+    }
+  }
+
+  const switchCamera = async () => {
+    const next = facingMode === 'environment' ? 'user' : 'environment'
+    setFacingMode(next)
+    if (cameraOn) {
+      await stopCamera()
+      startCamera(next)
+    }
+  }
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setCameraError('')
+    setBusy('upload')
+    try {
+      const { Html5Qrcode } = await import('html5-qrcode')
+      const scanner = new Html5Qrcode('qr-reader')
+      const decoded = await scanner.scanFile(file, true)
+      handleDecoded(decoded)
+    } catch {
+      setCameraError('No QR code could be read from that image. Try a clearer photo, or paste the token manually.')
+    } finally {
+      setBusy('')
+    }
+  }
 
   const runVerify = async () => {
     if (!effectiveEventId || !token.trim()) return
@@ -119,7 +227,17 @@ function QrScannerPanel({ events }) {
       pushHistory({ label: duplicate ? 'Duplicate scan rejected' : 'Check-in failed', detail: typeof msg === 'string' ? msg : '', ok: false })
     } finally {
       setBusy('')
+      setConfirmingCheckIn(false)
     }
+  }
+
+  const requestCheckIn = () => {
+    if (!token.trim()) return
+    if (!confirmingCheckIn) {
+      setConfirmingCheckIn(true)
+      return
+    }
+    runCheckIn()
   }
 
   const runManual = async () => {
@@ -161,23 +279,61 @@ function QrScannerPanel({ events }) {
       </div>
 
       <div>
-        <label className="field-label" htmlFor="scan-token">QR token</label>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+          {!cameraOn ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => startCamera()} disabled={cameraBusy}>
+              {cameraBusy ? <Loader2 size={15} className="animate-spin" /> : <Camera size={15} />} Start Camera
+            </button>
+          ) : (
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => stopCamera()} disabled={cameraBusy}>
+              <CameraOff size={15} /> Stop Camera
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={switchCamera} disabled={cameraBusy}>
+            <SwitchCamera size={15} /> {facingMode === 'environment' ? 'Use front camera' : 'Use rear camera'}
+          </button>
+          <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
+            <Upload size={15} /> Upload QR image
+            <input type="file" accept="image/*" onChange={handleImageUpload} style={{ display: 'none' }} aria-label="Upload QR image" />
+          </label>
+        </div>
+        <div id="qr-reader" style={{ width: '100%', maxWidth: 420, borderRadius: 14, overflow: 'hidden', display: cameraOn ? 'block' : 'none' }} />
+        {cameraError && (
+          <div className="alert alert-error" role="alert" style={{ marginTop: 12, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{cameraError}</span>
+          </div>
+        )}
+        <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 8 }}>
+          Point the camera at the attendee's QR ticket. Scanning stops automatically after capture — nothing checks in until you confirm.
+        </p>
+      </div>
+
+      <div>
+        <label className="field-label" htmlFor="scan-token">QR token{detected ? ' (captured)' : ''}</label>
         <textarea
           id="scan-token"
           className="input"
           rows={3}
-          placeholder="Paste the attendee's QR token here (camera scanning is not available in this browser build)"
+          placeholder="Paste the attendee's QR token here, or scan/upload above"
           value={token}
-          onChange={(e) => setToken(e.target.value)}
+          onChange={(e) => { setToken(e.target.value); setDetected(false); setConfirmingCheckIn(false) }}
         />
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
           <button type="button" className="btn btn-outline btn-sm" onClick={runVerify} disabled={!token.trim() || busy === 'verify'}>
             {busy === 'verify' ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />} Verify ticket
           </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={runCheckIn} disabled={!token.trim() || busy === 'checkin'}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={requestCheckIn} disabled={!token.trim() || busy === 'checkin'}>
             {busy === 'checkin' ? <Loader2 size={15} className="animate-spin" /> : <ScanLine size={15} />} Check in ticket
           </button>
         </div>
+        {confirmingCheckIn && (
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12, padding: '12px 14px', border: '1px solid #FDE68A', background: '#FFFBEB', borderRadius: 12 }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>Confirm check-in for this ticket?</span>
+            <button type="button" className="btn btn-primary btn-sm" onClick={runCheckIn} disabled={busy === 'checkin'}>Yes, check in</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmingCheckIn(false)}>Cancel</button>
+          </div>
+        )}
       </div>
 
       {result && (
@@ -217,30 +373,446 @@ function QrScannerPanel({ events }) {
   )
 }
 
-export default function OrganizerDashboard() {
-  const { user } = useAuth()
-  const [section, setSection] = useState('overview')
+function toLocalInput(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel }) {
+  const isEdit = Boolean(initial?.id)
+  const [form, setForm] = useState(() => ({
+    title: initial?.title || '',
+    slug: initial?.slug || '',
+    category_id: initial?.category_id || initial?.category?.id || '',
+    venue_id: initial?.venue_id || initial?.venue?.id || '',
+    event_type: initial?.event_type || 'physical',
+    start_datetime: toLocalInput(initial?.start_datetime || initial?.start_time),
+    end_datetime: toLocalInput(initial?.end_datetime || initial?.end_time),
+    capacity: initial?.capacity || '',
+    ticket_price: initial?.ticket_price ?? initial?.base_price ?? '0',
+    currency: initial?.currency || 'INR',
+    description: initial?.description || '',
+    short_description: initial?.short_description || '',
+    banner_url: initial?.banner_url || '',
+    online_meeting_url: initial?.online_meeting_url || '',
+  }))
+  const [busy, setBusy] = useState(false)
+  const [formError, setFormError] = useState('')
+
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }))
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setFormError('')
+    const payload = {
+      title: form.title.trim(),
+      category_id: Number(form.category_id),
+      venue_id: form.venue_id ? Number(form.venue_id) : null,
+      event_type: form.event_type,
+      start_datetime: new Date(form.start_datetime).toISOString(),
+      end_datetime: new Date(form.end_datetime).toISOString(),
+      capacity: Number(form.capacity),
+      ticket_price: String(form.ticket_price || '0'),
+      currency: (form.currency || 'INR').toUpperCase(),
+      description: form.description || null,
+      short_description: form.short_description || null,
+      banner_url: form.banner_url || null,
+      online_meeting_url: form.online_meeting_url || null,
+    }
+    if (form.slug.trim()) payload.slug = form.slug.trim()
+    if (!isEdit && !payload.venue_id) delete payload.venue_id
+    setBusy(true)
+    try {
+      if (isEdit) await eventsApi.update(initial.id, payload)
+      else await eventsApi.create(payload)
+      onSaved?.()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not save the event. Check the fields and try again.'
+      setFormError(typeof msg === 'string' ? msg : 'Could not save the event.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 16, maxWidth: 860 }}>
+      {formError && <div className="db-notice warn">{formError}</div>}
+      <div>
+        <label className="field-label" htmlFor="ev-title">Title *</label>
+        <input id="ev-title" className="input" required value={form.title} onChange={set('title')} />
+      </div>
+      <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        <div>
+          <label className="field-label" htmlFor="ev-category">Category *</label>
+          <select id="ev-category" className="select" required value={form.category_id} onChange={set('category_id')}>
+            <option value="" disabled>Select category</option>
+            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="ev-venue">Venue</label>
+          <select id="ev-venue" className="select" value={form.venue_id} onChange={set('venue_id')}>
+            <option value="">No venue / online</option>
+            {venues.map((v) => <option key={v.id} value={v.id}>{v.name} — {v.city}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="ev-type">Type</label>
+          <select id="ev-type" className="select" value={form.event_type} onChange={set('event_type')}>
+            <option value="physical">Physical</option>
+            <option value="online">Online</option>
+            <option value="hybrid">Hybrid</option>
+          </select>
+        </div>
+      </div>
+      <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        <div>
+          <label className="field-label" htmlFor="ev-start">Starts *</label>
+          <input id="ev-start" className="input" type="datetime-local" required value={form.start_datetime} onChange={set('start_datetime')} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="ev-end">Ends *</label>
+          <input id="ev-end" className="input" type="datetime-local" required value={form.end_datetime} onChange={set('end_datetime')} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="ev-capacity">Capacity *</label>
+          <input id="ev-capacity" className="input" type="number" min="1" required value={form.capacity} onChange={set('capacity')} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="ev-price">Ticket price (INR)</label>
+          <input id="ev-price" className="input" type="number" min="0" step="0.01" value={form.ticket_price} onChange={set('ticket_price')} />
+        </div>
+      </div>
+      <div>
+        <label className="field-label" htmlFor="ev-short">Short description</label>
+        <input id="ev-short" className="input" value={form.short_description} onChange={set('short_description')} />
+      </div>
+      <div>
+        <label className="field-label" htmlFor="ev-desc">Description</label>
+        <textarea id="ev-desc" className="input" rows={4} value={form.description} onChange={set('description')} />
+      </div>
+      <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+        <div>
+          <label className="field-label" htmlFor="ev-banner">Cover image URL</label>
+          <input id="ev-banner" className="input" value={form.banner_url} onChange={set('banner_url')} placeholder="/images/event-music.jpg" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="ev-url">Online meeting URL</label>
+          <input id="ev-url" className="input" value={form.online_meeting_url} onChange={set('online_meeting_url')} placeholder="https://…" />
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 10 }}>
+        <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : isEdit ? 'Save changes' : 'Create event'}</button>
+        {onCancel && <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>Cancel</button>}
+      </div>
+    </form>
+  )
+}
+
+function TicketTypesPanel({ event, onChanged }) {
+  const [types, setTypes] = useState([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [events, setEvents] = useState([])
+  const [name, setName] = useState('')
+  const [price, setPrice] = useState('0')
+  const [quantity, setQuantity] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [panelError, setPanelError] = useState('')
+
+  const [reloadKey, setReloadKey] = useState(0)
+  const reload = () => setReloadKey((k) => k + 1)
 
   useEffect(() => {
     let mounted = true
-    async function load() {
+    const load = async () => {
       setLoading(true)
-      setError('')
       try {
-        const res = await organizerApi.myEvents({ page_size: 50 })
-        if (mounted) setEvents(normalizeList(res?.data))
-      } catch (e) {
-        if (mounted) setError(e?.response?.data?.detail || 'Could not load organizer events. Please try again.')
+        const res = await eventsApi.ticketTypes(event.id)
+        if (mounted) setTypes(normalizeList(res?.data))
+      } catch {
+        if (mounted) setPanelError('Could not load ticket types.')
       } finally {
         if (mounted) setLoading(false)
       }
     }
     load()
     return () => { mounted = false }
-  }, [])
+  }, [event?.id, reloadKey])
+
+  const createType = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    setPanelError('')
+    try {
+      await eventsApi.createTicketType(event.id, {
+        name: name.trim(),
+        price: String(price || '0'),
+        quantity: Number(quantity),
+        is_active: true,
+      })
+      setName(''); setPrice('0'); setQuantity('')
+      reload()
+      onChanged?.()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not create ticket type.'
+      setPanelError(typeof msg === 'string' ? msg : 'Could not create ticket type.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleActive = async (tt) => {
+    try {
+      await eventsApi.updateTicketType(event.id, tt.id, { is_active: tt.is_active === false })
+      reload()
+      onChanged?.()
+    } catch {
+      setPanelError('Could not update ticket type.')
+    }
+  }
+
+  if (!event) {
+    return <Empty icon={Ticket} title="Select an event" text="Choose an event to manage its ticket types." />
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 18 }}>
+      {panelError && <div className="db-notice warn">{panelError}</div>}
+      {loading ? <div className="db-skeleton" style={{ height: 100 }} /> : types.length === 0 ? (
+        <Empty icon={Ticket} title="No ticket types yet" text="Add ticket types so attendees can book this event." />
+      ) : (
+        <div className="db-table-wrap">
+          <table className="db-table">
+            <thead><tr><th>Name</th><th>Price</th><th>Quantity</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {types.map((tt) => (
+                <tr key={tt.id}>
+                  <td className="db-table-primary">{tt.name}</td>
+                  <td>{Number(tt.price) === 0 ? 'Free' : `₹${Number(tt.price).toLocaleString('en-IN')}`}</td>
+                  <td>{tt.quantity}</td>
+                  <td><span className={`db-badge ${tt.is_active === false ? 'gray' : 'green'}`}>{tt.is_active === false ? 'inactive' : 'active'}</span></td>
+                  <td><button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => toggleActive(tt)}>{tt.is_active === false ? 'Activate' : 'Deactivate'}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <form onSubmit={createType} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div>
+          <label className="field-label" htmlFor="tt-name">Name</label>
+          <input id="tt-name" className="input" required value={name} onChange={(e) => setName(e.target.value)} placeholder="General Admission" />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="tt-price">Price (INR)</label>
+          <input id="tt-price" className="input" type="number" min="0" step="0.01" required value={price} onChange={(e) => setPrice(e.target.value)} />
+        </div>
+        <div>
+          <label className="field-label" htmlFor="tt-qty">Quantity</label>
+          <input id="tt-qty" className="input" type="number" min="1" required value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+        </div>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>{busy ? 'Adding…' : 'Add ticket type'}</button>
+      </form>
+    </div>
+  )
+}
+
+function useEventRegistrations(eventId) {
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  useEffect(() => {
+    if (!eventId) return
+    let mounted = true
+    const load = async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const res = await organizerApi.eventRegistrations(eventId)
+        if (mounted) setRows(normalizeList(res?.data))
+      } catch {
+        if (mounted) setLoadError('Could not load registrations for this event.')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+    load()
+    return () => { mounted = false }
+  }, [eventId])
+  return { rows, loading, loadError }
+}
+
+function EventRegistrationsPanel({ events, title }) {
+  const [eventId, setEventId] = useState('')
+  const effectiveEventId = eventId || (events.length > 0 ? String(events[0].id) : '')
+  const { rows, loading, loadError } = useEventRegistrations(effectiveEventId ? Number(effectiveEventId) : null)
+
+  if (events.length === 0) {
+    return <Empty icon={Folder} title="No events yet" text="Create an event first to receive registrations." />
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <div>
+        <label className="field-label" htmlFor="reg-event">Event</label>
+        <select id="reg-event" className="select" value={effectiveEventId} onChange={(e) => setEventId(e.target.value)} style={{ maxWidth: 480 }}>
+          {events.map((ev) => <option key={ev.id} value={ev.id}>{ev.title}</option>)}
+        </select>
+      </div>
+      {loadError && <div className="db-notice warn">{loadError}</div>}
+      {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : rows.length === 0 ? (
+        <Empty icon={Folder} title={title || 'No registrations'} text="Registrations for this event will appear here." />
+      ) : (
+        <div className="db-table-wrap">
+          <table className="db-table">
+            <thead><tr><th>Reference</th><th>User ID</th><th>Qty</th><th>Total</th><th>Status</th><th>Registered</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
+                  <td>{r.user_id}</td>
+                  <td>{r.quantity}</td>
+                  <td>{Number(r.total_amount) === 0 ? 'Free' : `₹${Number(r.total_amount || 0).toLocaleString('en-IN')}`}</td>
+                  <td><span className="db-badge purple">{r.status}</span></td>
+                  <td className="db-table-muted">{r.registered_at ? formatEventDate(r.registered_at) : r.created_at ? formatEventDate(r.created_at) : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AnalyticsPanel({ events, onSelectEvent }) {
+  const [chartData, setChartData] = useState([])
+  const [loading, setLoading] = useState(() => events.length > 0)
+  const [loadError, setLoadError] = useState('')
+  const [revenue, setRevenue] = useState(0)
+  const [totalRegs, setTotalRegs] = useState(0)
+
+  useEffect(() => {
+    let mounted = true
+    const load = async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const results = await Promise.allSettled(events.map((ev) => organizerApi.eventRegistrations(ev.id)))
+        if (!mounted) return
+        let rev = 0
+        let total = 0
+        const data = events.map((ev, i) => {
+          const res = results[i]
+          const rows = res.status === 'fulfilled' ? normalizeList(res.value?.data) : []
+          const confirmed = rows.filter((r) => r.status === 'confirmed')
+          rev += confirmed.reduce((sum, r) => sum + Number(r.total_amount || 0), 0)
+          total += rows.length
+          return { name: ev.title?.slice(0, 24) || 'Event', registrations: rows.length, revenue: confirmed.reduce((s, r) => s + Number(r.total_amount || 0), 0) }
+        })
+        setChartData(data)
+        setRevenue(rev)
+        setTotalRegs(total)
+      } catch {
+        if (mounted) setLoadError('Could not load analytics.')
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+    if (events.length > 0) load()
+    return () => { mounted = false }
+  }, [events])
+
+  if (events.length === 0) {
+    return <Empty icon={BarChart3} title="No analytics yet" text="Create an event to see performance analytics." />
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 20 }}>
+      {loadError && <div className="db-notice warn">{loadError}</div>}
+      <div className="db-stats-grid" style={{ marginBottom: 0 }}>
+        <StatCard icon={Folder} label="Total registrations" value={loading ? '—' : totalRegs} meta="Across your events" />
+        <StatCard icon={Ticket} label="Confirmed revenue" value={loading ? '—' : `₹${revenue.toLocaleString('en-IN')}`} meta="Demo payments confirmed" tone="green" />
+        <StatCard icon={Calendar} label="Events" value={events.length} meta="In your account" tone="amber" />
+      </div>
+      {loading ? <div className="db-skeleton" style={{ height: 260 }} /> : (
+        <div style={{ width: '100%', height: 300 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chartData}>
+              <CartesianGrid strokeDasharray="3 3" />
+              <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+              <YAxis allowDecimals={false} />
+              <Tooltip />
+              <Legend />
+              <Bar dataKey="registrations" fill="#7440E8" name="Registrations" radius={[6, 6, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+      <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => onSelectEvent?.()}>Go to My Events</button>
+    </div>
+  )
+}
+
+export default function OrganizerDashboard() {
+  const { user } = useAuth()
+  const [section, setSection] = useState('overview')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [events, setEvents] = useState([])
+  const [categories, setCategories] = useState([])
+  const [venues, setVenues] = useState([])
+  const [editingEvent, setEditingEvent] = useState(null)
+  const [managedEventId, setManagedEventId] = useState('')
+  const [actionBusyId, setActionBusyId] = useState(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+
+  const refresh = () => setRefreshKey((k) => k + 1)
+
+  useEffect(() => {
+    let mounted = true
+    async function load() {
+      setLoading(true)
+      setError('')
+      const [eventsRes, catsRes, venuesRes] = await Promise.allSettled([
+        organizerApi.myEvents({ page_size: 50 }),
+        categoriesApi.list(),
+        venuesApi.list(),
+      ])
+      if (!mounted) return
+      if (eventsRes.status === 'fulfilled') setEvents(normalizeList(eventsRes.value?.data))
+      else setError(eventsRes.reason?.response?.data?.detail || 'Could not load organizer events. Please try again.')
+      if (catsRes.status === 'fulfilled') setCategories(normalizeList(catsRes.value?.data))
+      if (venuesRes.status === 'fulfilled') setVenues(normalizeList(venuesRes.value?.data))
+      setLoading(false)
+    }
+    load()
+    return () => { mounted = false }
+  }, [refreshKey])
+
+  const managedEvent = events.find((e) => String(e.id) === String(managedEventId)) || events[0] || null
+
+  const runEventAction = async (ev, action) => {
+    setActionBusyId(ev.id)
+    setError('')
+    try {
+      if (action === 'publish') await eventsApi.publish(ev.id)
+      else await eventsApi.cancel(ev.id)
+      refresh()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Action failed. Please try again.'
+      setError(typeof msg === 'string' ? msg : 'Action failed.')
+    } finally {
+      setActionBusyId(null)
+    }
+  }
+
+  const startEdit = (ev) => {
+    setEditingEvent(ev)
+    setSection('create')
+  }
 
   const [now] = useState(() => Date.now())
   const stats = useMemo(() => {
@@ -318,7 +890,7 @@ export default function OrganizerDashboard() {
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Capacity</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Capacity</th><th>Status</th><th>Actions</th></tr></thead>
                   <tbody>
                     {events.map((ev) => (
                       <tr key={ev.id}>
@@ -327,6 +899,18 @@ export default function OrganizerDashboard() {
                         <td className="db-table-muted">{getEventLocation(ev)}</td>
                         <td className="db-table-muted">{ev.capacity ?? '—'}</td>
                         <td><span className={`db-badge ${ev.status === 'published' ? 'green' : ev.status === 'cancelled' ? 'red' : 'gray'}`}>{ev.status || 'draft'}</span></td>
+                        <td>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => startEdit(ev)}>Edit</button>
+                              {ev.status !== 'published' && ev.status !== 'cancelled' && (
+                                <button type="button" className="db-btn db-btn-primary db-btn-sm" disabled={actionBusyId === ev.id} onClick={() => runEventAction(ev, 'publish')}>Publish</button>
+                              )}
+                              {ev.status === 'published' && (
+                                <button type="button" className="db-btn db-btn-ghost db-btn-sm" disabled={actionBusyId === ev.id} onClick={() => runEventAction(ev, 'cancel')}>Cancel event</button>
+                              )}
+                              <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => { setManagedEventId(String(ev.id)); setSection('tickets') }}>Tickets</button>
+                            </div>
+                          </td>
                       </tr>
                     ))}
                   </tbody>
@@ -340,28 +924,47 @@ export default function OrganizerDashboard() {
       {section === 'create' && (
         <div className="db-panel" style={{ maxWidth: 860 }}>
           <div className="db-panel-header">
-            <div><h2 className="db-panel-title">Create event</h2><p className="db-panel-subtitle">Event creation form.</p></div>
+            <div><h2 className="db-panel-title">{editingEvent ? 'Edit event' : 'Create event'}</h2><p className="db-panel-subtitle">{editingEvent ? 'Update your event details.' : 'New events start as drafts — publish when ready.'}</p></div>
           </div>
           <div className="db-panel-body">
-            <Empty icon={CalendarPlus} title="Event creation" text="The event creation form will be connected to the organizer events API. For now, use the API or contact an admin to create events." action={<Link to="/explore" className="db-btn db-btn-outline db-btn-sm">View published events</Link>} />
+            <EventFormPanel
+              key={editingEvent?.id || 'new'}
+              initial={editingEvent}
+              categories={categories}
+              venues={venues}
+              onSaved={() => { setEditingEvent(null); refresh(); setSection('events') }}
+              onCancel={() => { setEditingEvent(null); setSection('events') }}
+            />
           </div>
         </div>
       )}
 
       {section === 'registrations' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Registrations</h2><p className="db-panel-subtitle">Registration management for your events.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Registrations</h2><p className="db-panel-subtitle">Bookings for your events.</p></div></div>
           <div className="db-panel-body">
-            <Empty icon={Folder} title="Registrations" text={events.length === 0 ? 'Create an event first to receive registrations.' : 'Select an event from My Events to view registrations. Per-event registration management is available via the organizer event APIs.'} action={events.length === 0 ? <button className="db-btn db-btn-primary db-btn-sm" onClick={() => setSection('create')}>Create event</button> : <button className="db-btn db-btn-outline db-btn-sm" onClick={() => setSection('events')}>Go to My Events</button>} />
+            <EventRegistrationsPanel events={events} />
           </div>
         </div>
       )}
 
       {section === 'tickets' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Ticket management</h2><p className="db-panel-subtitle">Manage ticket types and issued tickets.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Ticket management</h2><p className="db-panel-subtitle">Ticket types for your events.</p></div></div>
           <div className="db-panel-body">
-            <Empty icon={Ticket} title="Ticket management" text="Ticket types and issued tickets are managed per event. Select an event to manage tickets when the per-event UI is connected." action={<button className="db-btn db-btn-outline db-btn-sm" onClick={() => setSection('events')}>Go to My Events</button>} />
+            {events.length === 0 ? (
+              <Empty icon={Ticket} title="No events yet" text="Create an event first, then add its ticket types here." action={<button className="db-btn db-btn-primary db-btn-sm" onClick={() => setSection('create')}>Create event</button>} />
+            ) : (
+              <div style={{ display: 'grid', gap: 18 }}>
+                <div>
+                  <label className="field-label" htmlFor="ticket-event">Event</label>
+                  <select id="ticket-event" className="select" value={String(managedEvent?.id || '')} onChange={(e) => setManagedEventId(e.target.value)} style={{ maxWidth: 480 }}>
+                    {events.map((ev) => <option key={ev.id} value={ev.id}>{ev.title}</option>)}
+                  </select>
+                </div>
+                {managedEvent && <TicketTypesPanel key={managedEvent.id} event={managedEvent} onChanged={refresh} />}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -377,27 +980,18 @@ export default function OrganizerDashboard() {
 
       {section === 'attendees' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Attendees</h2><p className="db-panel-subtitle">Attendees across your events.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Attendees</h2><p className="db-panel-subtitle">Registered attendees per event.</p></div></div>
           <div className="db-panel-body">
-            <Empty icon={Users} title="Attendees" text="Attendee lists are available per event. Open an event to view registrations and attendee details." action={<button className="db-btn db-btn-outline db-btn-sm" onClick={() => setSection('events')}>Go to My Events</button>} />
+            <EventRegistrationsPanel events={events} title="No attendees yet" />
           </div>
         </div>
       )}
 
       {section === 'analytics' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Analytics</h2><p className="db-panel-subtitle">Performance insights for your events.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Analytics</h2><p className="db-panel-subtitle">Registrations and confirmed revenue per event.</p></div></div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 140 }} /> : (
-              <>
-                <div className="db-stats-grid" style={{ marginBottom: 0 }}>
-                  <StatCard icon={Calendar} label="Total events" value={stats.total} meta="All time" />
-                  <StatCard icon={BarChart3} label="Published" value={stats.published} meta="Currently published" tone="green" />
-                  <StatCard icon={Ticket} label="Upcoming" value={stats.upcoming} meta="Scheduled ahead" tone="amber" />
-                  <StatCard icon={Users} label="Registrations" value="—" meta="Per-event data available" tone="blue" />
-                </div>
-              </>
-            )}
+            {loading ? <div className="db-skeleton" style={{ height: 200 }} /> : <AnalyticsPanel events={events} onSelectEvent={() => setSection('events')} />}
           </div>
         </div>
       )}
@@ -419,7 +1013,13 @@ export default function OrganizerDashboard() {
         <div className="db-panel">
           <div className="db-panel-header"><div><h2 className="db-panel-title">Settings</h2><p className="db-panel-subtitle">Organizer settings.</p></div></div>
           <div className="db-panel-body">
-            <Empty icon={Settings} title="Settings coming soon" text="Organizer settings will be available here in a future update." />
+<div style={{ display: 'grid', gap: 14, maxWidth: 560 }}>
+              <p style={{ color: 'var(--text-muted)', lineHeight: 1.7 }}>Your organizer account is managed from your profile. Event visibility is controlled per event (Publish / Cancel) from My Events.</p>
+              <div><span className="db-table-muted">Account email</span><div style={{ fontWeight: 600 }}>{user?.email || '—'}</div></div>
+              <div><span className="db-table-muted">Role</span><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'organizer'}</span></div></div>
+              <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>To change your password or display name, use your attendee profile page security settings.</p>
+              <Link to="/attendee/profile" className="db-btn db-btn-outline db-btn-sm" style={{ justifySelf: 'start' }}>Open profile &amp; security</Link>
+            </div>
           </div>
         </div>
       )}

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams, Link } from 'react-router-dom'
 import { Search, MapPin, SlidersHorizontal, X } from 'lucide-react'
-import { eventsApi, categoriesApi } from '../../api/client'
+import { eventsApi, categoriesApi, favoritesApi } from '../../api/client'
+import { useAuth } from '../../context/AuthContext'
 import EventCard from '../../components/EventCard'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
@@ -120,6 +121,7 @@ function FiltersForm({ initial, onApply }) {
 }
 
 export default function ExplorePage() {
+  const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
@@ -159,7 +161,19 @@ export default function ExplorePage() {
         if (sort === 'price-high') { params.sort_by = 'ticket_price'; params.sort_order = 'desc' }
         const res = await eventsApi.list(params)
         const list = normalizeList(res?.data).map(normalizeEvent).filter((e) => e && e.title)
-        if (mounted) setEvents(list)
+        if (mounted) {
+          setEvents(list)
+          if (user) {
+            favoritesApi.list().then((favRes) => {
+              if (!mounted) return
+              const seeded = {}
+              for (const f of normalizeList(favRes?.data)) {
+                if (f.event_id != null) seeded[f.event_id] = true
+              }
+              setFavorites(seeded)
+            }).catch(() => {})
+          }
+        }
       } catch (err) {
         console.warn('Events load failed:', err?.message || err)
         if (mounted) {
@@ -183,7 +197,7 @@ export default function ExplorePage() {
     }
     load()
     return () => { mounted = false }
-  }, [searchParams])
+  }, [searchParams, user])
 
   const filtered = useMemo(() => {
     let list = [...events]
@@ -232,7 +246,20 @@ export default function ExplorePage() {
   }
   const hasFilters = !!(searchParams.get('q') || searchParams.get('city') || searchParams.get('category') || searchParams.get('date') || searchParams.get('type'))
   const activeCategory = searchParams.get('category') || ''
-  const toggleFavorite = (event) => setFavorites((p) => ({ ...p, [event.id]: !p[event.id] }))
+  const toggleFavorite = async (event) => {
+    const id = event?.id
+    if (id == null) return
+    const currentlyFav = !!favorites[id]
+    setFavorites((p) => ({ ...p, [id]: !currentlyFav }))
+    if (user) {
+      try {
+        if (currentlyFav) await favoritesApi.remove(id)
+        else await favoritesApi.add(id)
+      } catch {
+        setFavorites((p) => ({ ...p, [id]: currentlyFav }))
+      }
+    }
+  }
 
   return (
     <div className="section" style={{ paddingTop: 40 }}>

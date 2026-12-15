@@ -14,7 +14,7 @@ import {
   User,
 } from 'lucide-react'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { eventsApi, registrationsApi, ticketsApi } from '../../api/client'
+import { eventsApi, favoritesApi, notificationsApi, registrationsApi, ticketsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
@@ -66,6 +66,11 @@ export default function AttendeeDashboard() {
   const [eventTitles, setEventTitles] = useState({})
   const [downloadingId, setDownloadingId] = useState(null)
   const [downloadError, setDownloadError] = useState('')
+  const [favorites, setFavorites] = useState([])
+  const [notifications, setNotifications] = useState([])
+  const [confirmingCancelId, setConfirmingCancelId] = useState(null)
+  const [cancelBusyId, setCancelBusyId] = useState(null)
+  const [refreshKey, setRefreshKey] = useState(0)
   const [savedIds] = useState(() => {
     try { return JSON.parse(localStorage.getItem('eventify_saved_events') || '[]') } catch { return [] }
   })
@@ -76,10 +81,12 @@ export default function AttendeeDashboard() {
       setLoading(true)
       setError('')
       try {
-        const [regRes, ticketRes, recRes] = await Promise.allSettled([
+        const [regRes, ticketRes, recRes, favRes, notifRes] = await Promise.allSettled([
           registrationsApi.myRegistrations(),
           ticketsApi.myTickets(),
           eventsApi.list({ page_size: 4 }),
+          favoritesApi.list(),
+          notificationsApi.list(),
         ])
 
         if (!mounted) return
@@ -102,6 +109,8 @@ export default function AttendeeDashboard() {
         }
         if (ticketRes.status === 'fulfilled') setTickets(normalizeList(ticketRes.value?.data))
         if (recRes.status === 'fulfilled') setRecommended(normalizeList(recRes.value?.data).slice(0, 4))
+        if (favRes.status === 'fulfilled') setFavorites(normalizeList(favRes.value?.data))
+        if (notifRes.status === 'fulfilled') setNotifications(normalizeList(notifRes.value?.data))
 
         const failed = [regRes, ticketRes].filter((r) => r.status === 'rejected')
         if (failed.length === 2) {
@@ -115,7 +124,7 @@ export default function AttendeeDashboard() {
     }
     load()
     return () => { mounted = false }
-  }, [])
+  }, [refreshKey])
 
   const [now] = useState(() => Date.now())
   const upcoming = useMemo(() => {
@@ -132,6 +141,37 @@ export default function AttendeeDashboard() {
     tickets: tickets.length,
     saved: Array.isArray(savedIds) ? savedIds.length : 0,
   }), [upcoming, registrations, tickets, savedIds])
+
+  const cancelBooking = async (registration) => {
+    setCancelBusyId(registration.id)
+    try {
+      await registrationsApi.cancel(registration.id)
+      setConfirmingCancelId(null)
+      setRefreshKey((k) => k + 1)
+    } catch {
+      setError('Could not cancel this booking. Please try again.')
+    } finally {
+      setCancelBusyId(null)
+    }
+  }
+
+  const renderCancelAction = (r) => {
+    if (r.status === 'cancelled' || r.status === 'expired') {
+      return <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>—</span>
+    }
+    if (confirmingCancelId === r.id) {
+      return (
+        <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>Cancel?</span>
+          <button type="button" className="db-btn db-btn-primary db-btn-sm" disabled={cancelBusyId === r.id} onClick={() => cancelBooking(r)}>Yes</button>
+          <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setConfirmingCancelId(null)}>No</button>
+        </span>
+      )
+    }
+    return (
+      <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setConfirmingCancelId(r.id)}>Cancel booking</button>
+    )
+  }
 
   const downloadTicketQr = async (ticketId) => {
     setDownloadingId(ticketId)
@@ -266,7 +306,7 @@ export default function AttendeeDashboard() {
               ) : (
                 <div className="db-table-wrap">
                   <table className="db-table">
-                    <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
+                    <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th><th>Action</th></tr></thead>
                     <tbody>
                       {recommended.map((ev) => (
                         <tr key={ev.id}>
@@ -296,7 +336,7 @@ export default function AttendeeDashboard() {
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
                     {registrations.map((r) => (
                       <tr key={r.id}>
@@ -304,6 +344,7 @@ export default function AttendeeDashboard() {
                         <td>{formatEventDate(r.event?.start_time || r.event?.start_datetime || r.event_start_time)}</td>
                         <td className="db-table-muted">{getEventLocation(r.event || r)}</td>
                         <td><span className={`db-badge ${r.status === 'cancelled' ? 'red' : 'green'}`}>{r.status || 'registered'}</span></td>
+                        <td>{renderCancelAction(r)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -360,7 +401,7 @@ export default function AttendeeDashboard() {
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Booking</th><th>Event</th><th>Tickets</th><th>Total</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Booking</th><th>Event</th><th>Tickets</th><th>Total</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
                     {registrations.map((r) => (
                       <tr key={r.id}>
@@ -369,6 +410,7 @@ export default function AttendeeDashboard() {
                         <td>{r.quantity || 1}</td>
                         <td>{Number(r.total_amount) === 0 ? 'Free' : `₹${Number(r.total_amount || 0).toLocaleString('en-IN')}`}</td>
                         <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>
+                        <td>{renderCancelAction(r)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -399,6 +441,7 @@ export default function AttendeeDashboard() {
                         <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
                         <td>₹{Number(r.total_amount || 0).toLocaleString('en-IN')}</td>
                         <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>
+                        <td>{renderCancelAction(r)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -412,10 +455,35 @@ export default function AttendeeDashboard() {
       {section === 'saved' && (
         <div className="db-panel">
           <div className="db-panel-header">
-            <div><h2 className="db-panel-title">Saved events</h2><p className="db-panel-subtitle">Events you saved on this device.</p></div>
+            <div><h2 className="db-panel-title">Saved events</h2><p className="db-panel-subtitle">Events you saved with the heart icon.</p></div>
           </div>
           <div className="db-panel-body">
-            <Empty icon={Heart} title="Saved events" text={stats.saved > 0 ? `You have ${stats.saved} saved event(s) on this device. Open Explore to view and manage them.` : "You haven't saved any events yet. Tap the heart on an event to save it."} action={<Link to="/explore" className="db-btn db-btn-outline db-btn-sm">Browse events</Link>} />
+            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : favorites.length === 0 ? (
+              <Empty icon={Heart} title="No saved events yet" text={savedIds.length > 0 ? `You have ${savedIds.length} saved event(s) on this device. Sign in on Explore to sync favorites to your account.` : "Tap the heart on any event card to save it here."} action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Browse events</Link>} />
+            ) : (
+              <div className="db-table-wrap">
+                <table className="db-table">
+                  <thead><tr><th>Event</th><th>Saved</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {favorites.map((f) => (
+                      <tr key={f.id}>
+                        <td className="db-table-primary"><Link to={`/event/${f.event_id}`}>{f.event_title || f.event_slug || `Event #${f.event_id}`}</Link></td>
+                        <td className="db-table-muted">{f.created_at ? formatEventDate(f.created_at) : '—'}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="db-btn db-btn-ghost db-btn-sm"
+                            onClick={async () => { try { await favoritesApi.remove(f.event_id); setRefreshKey((k) => k + 1) } catch { /* keep row on failure */ } }}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -424,9 +492,41 @@ export default function AttendeeDashboard() {
         <div className="db-panel">
           <div className="db-panel-header">
             <div><h2 className="db-panel-title">Notifications</h2><p className="db-panel-subtitle">Updates about your events and account.</p></div>
+            {notifications.some((n) => !n.is_read) && (
+              <button
+                type="button"
+                className="db-btn db-btn-outline db-btn-sm"
+                onClick={async () => { try { await notificationsApi.markAllRead(); setRefreshKey((k) => k + 1) } catch { /* ignore */ } }}
+              >
+                Mark all read
+              </button>
+            )}
           </div>
           <div className="db-panel-body">
-            <Empty icon={Bell} title="No notifications yet" text="Notifications will appear here when there are updates about your registrations or events." />
+            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : notifications.length === 0 ? (
+              <Empty icon={Bell} title="No notifications yet" text="Notifications about your registrations or events will appear here." />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {notifications.map((n) => (
+                  <div key={n.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '14px 16px', border: '1px solid var(--border)', borderRadius: 12, background: n.is_read ? '#fff' : '#F5F0FF', flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: n.is_read ? 600 : 800 }}>{n.title}</div>
+                      <div style={{ color: 'var(--text-muted)', fontSize: 14, marginTop: 2 }}>{n.message}</div>
+                      <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 4 }}>{n.created_at ? formatEventDate(n.created_at) : ''} · {n.type || 'system'}</div>
+                    </div>
+                    {!n.is_read && (
+                      <button
+                        type="button"
+                        className="db-btn db-btn-outline db-btn-sm"
+                        onClick={async () => { try { await notificationsApi.markRead(n.id); setRefreshKey((k) => k + 1) } catch { /* ignore */ } }}
+                      >
+                        Mark read
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

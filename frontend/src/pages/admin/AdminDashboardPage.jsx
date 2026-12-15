@@ -1,17 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
-  BarChart3,
-  Building,
-  Calendar,
-  CreditCard,
-  Folder,
-  Home,
-  Settings,
-  Shield,
-  Users,
+  BarChart3, Building, Calendar, CreditCard, Download, Folder, Home,
+ Search, Settings, Shield, Star, Ticket, Trash2, Users,
 } from 'lucide-react'
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { adminApi, categoriesApi } from '../../api/client'
+import {
+  adminApi, attendanceApi, categoriesApi, eventsApi, organizerApi,
+  registrationsApi, venuesApi,
+} from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
@@ -20,9 +18,12 @@ const NAV = [
   { key: 'users', label: 'User Management', icon: Users },
   { key: 'organizers', label: 'Organizers', icon: Shield },
   { key: 'events', label: 'Event Moderation', icon: Calendar },
-  { key: 'categories', label: 'Categories', icon: Folder },
-  { key: 'bookings', label: 'Bookings', icon: CreditCard },
-  { key: 'reports', label: 'Reports', icon: BarChart3 },
+  { key: 'categories', label: 'Categories & Venues', icon: Folder },
+  { key: 'bookings', label: 'Registrations', icon: CreditCard },
+  { key: 'payments', label: 'Demo Payments', icon: CreditCard },
+  { key: 'tickets', label: 'Tickets', icon: Ticket },
+  { key: 'reports', label: 'Attendance Reports', icon: BarChart3 },
+  { key: 'analytics', label: 'Analytics', icon: BarChart3 },
   { key: 'settings', label: 'Settings', icon: Settings },
 ]
 
@@ -49,64 +50,420 @@ function Empty({ icon: Icon, title, text }) {
   )
 }
 
-export default function AdminDashboard() {
-  const { user } = useAuth()
-  const [section, setSection] = useState('overview')
+function ConfirmButtons({ confirming, onAsk, onConfirm, onCancel, label, busy }) {
+  if (!confirming) {
+    return <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={onAsk}>{label}</button>
+  }
+  return (
+    <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+      <span style={{ fontSize: 13, fontWeight: 600 }}>Are you sure?</span>
+      <button type="button" className="db-btn db-btn-primary db-btn-sm" disabled={busy} onClick={onConfirm}>Yes</button>
+      <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={onCancel}>No</button>
+    </span>
+  )
+}
+
+function UsersTable({ roleFilter, currentUserId }) {
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [data, setData] = useState({ items: [], total: 0 })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [events, setEvents] = useState([])
-  const [categories, setCategories] = useState([])
-  const [venues, setVenues] = useState([])
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [confirmKey, setConfirmKey] = useState('')
+  const pageSize = 10
 
   useEffect(() => {
     let mounted = true
-    async function load() {
+    const load = async () => {
       setLoading(true)
       setError('')
       try {
-        const [evRes, catRes, venueRes] = await Promise.allSettled([
-          adminApi.events({ page_size: 50 }),
-          categoriesApi.list(),
-          adminApi.venues(),
-        ])
+        const params = { page, page_size: pageSize }
+        if (roleFilter) params.role = roleFilter
+        if (search.trim()) params.search = search.trim()
+        const res = await adminApi.users(params)
         if (!mounted) return
-        if (evRes.status === 'fulfilled') setEvents(normalizeList(evRes.value?.data))
-        if (catRes.status === 'fulfilled') setCategories(normalizeList(catRes.value?.data))
-        if (venueRes.status === 'fulfilled') setVenues(normalizeList(venueRes.value?.data))
-        const failed = [evRes, catRes, venueRes].filter(r => r.status === 'rejected').length
-        if (failed === 3) setError('Could not load admin data. Check backend connection and migrations.')
-        else if (failed > 0) setError('Some admin data could not be loaded. Showing available information.')
+        const body = res?.data || {}
+        setData({ items: body.items || [], total: body.total || 0 })
+      } catch {
+        if (mounted) setError('Could not load users.')
       } finally {
         if (mounted) setLoading(false)
       }
     }
     load()
     return () => { mounted = false }
-  }, [])
+  }, [page, search, roleFilter, refreshKey])
+
+  const updateUser = async (id, payload) => {
+    await adminApi.updateUser(id, payload)
+    setConfirmKey('')
+    setRefreshKey((k) => k + 1)
+  }
+
+  const pages = Math.max(1, Math.ceil((data.total || 0) / pageSize))
+
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="input-with-icon" style={{ flex: '1 1 280px', maxWidth: 420 }}>
+          <Search className="input-icon" />
+          <input
+            className="input"
+            placeholder="Search by name or email…"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+            aria-label="Search users"
+          />
+        </div>
+        <span style={{ color: 'var(--text-muted)', fontSize: 14 }}>{data.total} user(s)</span>
+      </div>
+      {error && <div className="db-notice warn">{error}</div>}
+      {loading ? <div className="db-skeleton" style={{ height: 160 }} /> : data.items.length === 0 ? (
+        <Empty icon={Users} title="No users found" text="Try a different search or register new users first." />
+      ) : (
+        <>
+          <div className="db-table-wrap">
+            <table className="db-table">
+              <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead>
+              <tbody>
+                {data.items.map((u) => {
+                  const isSelf = u.id === currentUserId
+                  return (
+                    <tr key={u.id}>
+                      <td className="db-table-primary">{u.full_name}</td>
+                      <td className="db-table-muted">{u.email}</td>
+                      <td>
+                        <span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{u.role}</span>
+                      </td>
+                      <td><span className={`db-badge ${u.is_active ? 'green' : 'red'}`}>{u.is_active ? 'Active' : 'Inactive'}</span></td>
+                      <td className="db-table-muted">{u.created_at ? formatEventDate(u.created_at) : '—'}</td>
+                      <td>
+                        {isSelf ? (
+                          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Your account</span>
+                        ) : (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <select
+                              className="select"
+                              style={{ minHeight: 36, width: 'auto', padding: '6px 10px' }}
+                              value={u.role}
+                              onChange={(e) => updateUser(u.id, { role: e.target.value })}
+                              aria-label={`Role for ${u.email}`}
+                            >
+                              <option value="attendee">Attendee</option>
+                              <option value="organizer">Organizer</option>
+                              <option value="admin">Admin</option>
+                            </select>
+                            {u.is_active ? (
+                              <ConfirmButtons
+                                label="Deactivate"
+                                confirming={confirmKey === `deact-${u.id}`}
+                                onAsk={() => setConfirmKey(`deact-${u.id}`)}
+                                onCancel={() => setConfirmKey('')}
+                                onConfirm={() => updateUser(u.id, { is_active: false })}
+                              />
+                            ) : (
+                              <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => updateUser(u.id, { is_active: true })}>Activate</button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'flex-end' }}>
+            <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
+            <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>Page {page} of {pages}</span>
+            <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function EventSelect({ events, value, onChange, label }) {
+  return (
+    <div>
+      <label className="field-label" htmlFor="admin-event-select">{label || 'Event'}</label>
+      <select id="admin-event-select" className="select" value={value} onChange={(e) => onChange(e.target.value)} style={{ maxWidth: 520 }}>
+        {events.map((ev) => <option key={ev.id} value={ev.id}>{ev.title} — {ev.status}</option>)}
+      </select>
+    </div>
+  )
+}
+
+export default function AdminDashboard() {
+  const { user } = useAuth()
+  const [section, setSection] = useState('overview')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [events, setEvents] = useState([])
+  const [categories, setCategories] = useState([])
+  const [venues, setVenues] = useState([])
+  const [usersTotal, setUsersTotal] = useState(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [confirmKey, setConfirmKey] = useState('')
+  const [busyId, setBusyId] = useState(null)
+
+  // categories form
+  const [catName, setCatName] = useState('')
+  const [catDesc, setCatDesc] = useState('')
+  // venues form
+  const [venueForm, setVenueForm] = useState({ name: '', address: '', city: '', country: 'India', capacity: '' })
+  // event-scoped panels
+  const [selectedEventId, setSelectedEventId] = useState('')
+  const [eventRows, setEventRows] = useState([])
+  const [eventRowsLoading, setEventRowsLoading] = useState(false)
+  const [eventRowsError, setEventRowsError] = useState('')
+  const [attendanceSummary, setAttendanceSummary] = useState(null)
+  const [paidRows, setPaidRows] = useState([])
+  const [adminCheck, setAdminCheck] = useState('')
+
+  const refresh = () => setRefreshKey((k) => k + 1)
+
+  useEffect(() => {
+    let mounted = true
+    async function load() {
+      setLoading(true)
+      setError('')
+      const [evRes, catRes, venueRes, usersRes] = await Promise.allSettled([
+        organizerApi.myEvents({ page_size: 100 }),
+        categoriesApi.list(),
+        venuesApi.list(),
+        adminApi.users({ page_size: 1 }),
+      ])
+      if (!mounted) return
+      if (evRes.status === 'fulfilled') setEvents(normalizeList(evRes.value?.data))
+      if (catRes.status === 'fulfilled') setCategories(normalizeList(catRes.value?.data))
+      if (venueRes.status === 'fulfilled') setVenues(normalizeList(venueRes.value?.data))
+      if (usersRes.status === 'fulfilled') setUsersTotal(usersRes.value?.data?.total ?? null)
+      const failed = [evRes, catRes, venueRes, usersRes].filter((r) => r.status === 'rejected').length
+      if (failed === 4) setError('Could not load admin data. Check backend connection.')
+      else if (failed > 0) setError('Some admin data could not be loaded. Showing available information.')
+      setLoading(false)
+    }
+    load()
+    return () => { mounted = false }
+  }, [refreshKey])
+
+  const effectiveEventId = selectedEventId || (events.length > 0 ? String(events[0].id) : '')
+
+  // Load event-scoped rows for bookings/tickets/reports sections.
+  useEffect(() => {
+    if (!effectiveEventId || !['bookings', 'tickets', 'reports'].includes(section)) return
+    let mounted = true
+    const load = async () => {
+      setEventRowsLoading(true)
+      setEventRowsError('')
+      try {
+        if (section === 'bookings') {
+          const res = await organizerApi.eventRegistrations(Number(effectiveEventId))
+          if (mounted) setEventRows(normalizeList(res?.data))
+        } else if (section === 'tickets') {
+          const res = await organizerApi.eventTickets(Number(effectiveEventId))
+          if (mounted) setEventRows(normalizeList(res?.data))
+        } else {
+          const [sumRes, listRes] = await Promise.allSettled([
+            attendanceApi.summary(Number(effectiveEventId)),
+            attendanceApi.list(Number(effectiveEventId)),
+          ])
+          if (!mounted) return
+          if (sumRes.status === 'fulfilled') setAttendanceSummary(sumRes.value?.data || null)
+          if (listRes.status === 'fulfilled') setEventRows(normalizeList(listRes.value?.data))
+          if (sumRes.status === 'rejected' && listRes.status === 'rejected') setEventRowsError('Could not load attendance data.')
+        }
+      } catch {
+        if (mounted) setEventRowsError('Could not load event data.')
+      } finally {
+        if (mounted) setEventRowsLoading(false)
+      }
+    }
+    load()
+    return () => { mounted = false }
+  }, [section, effectiveEventId])
+
+  // Demo payments: paid registrations across up to 10 events.
+  useEffect(() => {
+    if (section !== 'payments' || events.length === 0) return
+    let mounted = true
+    const load = async () => {
+      const results = await Promise.allSettled(
+        events.slice(0, 10).map((ev) => organizerApi.eventRegistrations(ev.id))
+      )
+      if (!mounted) return
+      const paid = []
+      events.slice(0, 10).forEach((ev, i) => {
+        if (results[i].status !== 'fulfilled') return
+        for (const r of normalizeList(results[i].value?.data)) {
+          if (Number(r.total_amount) > 0) paid.push({ ...r, event_title: ev.title })
+        }
+      })
+      setPaidRows(paid)
+    }
+    load()
+    return () => { mounted = false }
+  }, [section, events])
 
   const stats = useMemo(() => ({
     events: events.length,
     categories: categories.length,
     venues: venues.length,
-  }), [events, categories, venues])
+    users: usersTotal,
+    revenue: paidRows.reduce((s, r) => s + Number(r.total_amount || 0), 0),
+  }), [events, categories, venues, usersTotal, paidRows])
+
+  const categoryChart = useMemo(() => {
+    const counts = {}
+    for (const ev of events) {
+      const name = ev.category?.name || ev.category_name || 'Uncategorized'
+      counts[name] = (counts[name] || 0) + 1
+    }
+    return Object.entries(counts).map(([name, count]) => ({ name, events: count }))
+  }, [events])
+
+  const runEventAction = async (ev, action) => {
+    setBusyId(`${action}-${ev.id}`)
+    setError('')
+    setNotice('')
+    try {
+      if (action === 'publish') await eventsApi.publish(ev.id)
+      else if (action === 'cancel') await eventsApi.cancel(ev.id)
+      else if (action === 'feature') await eventsApi.update(ev.id, { is_featured: !ev.is_featured })
+      else if (action === 'delete') await eventsApi.delete(ev.id)
+      setConfirmKey('')
+      setNotice(`Event "${ev.title}" updated.`)
+      refresh()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Action failed.'
+      setError(typeof msg === 'string' ? msg : 'Action failed.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const createCategory = async (e) => {
+    e.preventDefault()
+    try {
+      await categoriesApi.create({ name: catName.trim(), description: catDesc.trim() || null })
+      setCatName(''); setCatDesc('')
+      setNotice('Category created.')
+      refresh()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not create category.'
+      setError(typeof msg === 'string' ? msg : 'Could not create category.')
+    }
+  }
+
+  const toggleCategory = async (cat) => {
+    try {
+      await categoriesApi.update(cat.id, { is_active: cat.is_active === false })
+      refresh()
+    } catch {
+      setError('Could not update category.')
+    }
+  }
+
+  const deleteCategory = async (cat) => {
+    setBusyId(`cat-${cat.id}`)
+    try {
+      await categoriesApi.remove(cat.id)
+      setConfirmKey('')
+      setNotice(`Category "${cat.name}" updated (deactivated if still referenced by events).`)
+      refresh()
+    } catch {
+      setError('Could not delete category.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const createVenue = async (e) => {
+    e.preventDefault()
+    try {
+      await venuesApi.create({
+        name: venueForm.name.trim(),
+        address: venueForm.address.trim(),
+        city: venueForm.city.trim(),
+        country: venueForm.country.trim() || 'India',
+        capacity: Number(venueForm.capacity),
+      })
+      setVenueForm({ name: '', address: '', city: '', country: 'India', capacity: '' })
+      setNotice('Venue created.')
+      refresh()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not create venue.'
+      setError(typeof msg === 'string' ? msg : 'Could not create venue.')
+    }
+  }
+
+  const cancelRegistration = async (reg) => {
+    setBusyId(`reg-${reg.id}`)
+    try {
+      await registrationsApi.cancel(reg.id)
+      setConfirmKey('')
+      setNotice('Registration cancelled and seats released.')
+      setSection('bookings')
+      setRefreshKey((k) => k + 1)
+      setEventRows((rows) => rows.map((r) => (r.id === reg.id ? { ...r, status: 'cancelled' } : r)))
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not cancel registration.'
+      setError(typeof msg === 'string' ? msg : 'Could not cancel registration.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const exportAttendance = async () => {
+    if (!effectiveEventId) return
+    try {
+      const res = await attendanceApi.exportCsv(Number(effectiveEventId))
+      const blob = new Blob([res.data], { type: 'text/csv' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `attendance-event-${effectiveEventId}.csv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setError('Attendance export failed.')
+    }
+  }
+
+  const checkAdmin = async () => {
+    try {
+      const res = await adminApi.check()
+      setAdminCheck(`Admin authorization confirmed (role: ${res?.data?.role || user?.role || 'admin'}).`)
+    } catch {
+      setAdminCheck('Admin check failed — your session may no longer have admin access.')
+    }
+  }
 
   const navItems = NAV.map((item) => ({ ...item, active: section === item.key, onClick: () => setSection(item.key) }))
 
   return (
     <DashboardLayout
-      title={section === 'overview' ? 'Admin dashboard' : NAV.find(n => n.key === section)?.label}
+      title={section === 'overview' ? 'Admin dashboard' : NAV.find((n) => n.key === section)?.label}
       subtitle={section === 'overview' ? `Welcome, ${user?.full_name || 'Admin'}. Monitor and manage the Eventify platform.` : 'Platform administration.'}
       navItems={navItems}
     >
       {error && <div className="db-notice warn">{error}</div>}
+      {notice && <div className="db-notice" style={{ marginBottom: 16 }}>{notice}</div>}
 
       {section === 'overview' && (
         <>
           <div className="db-stats-grid">
-            <StatCard icon={Calendar} label="Events" value={loading ? '—' : stats.events} meta="Total events (current page/API)" />
+            <StatCard icon={Calendar} label="Events" value={loading ? '—' : stats.events} meta="All events on the platform" />
             <StatCard icon={Folder} label="Categories" value={loading ? '—' : stats.categories} meta="Active categories" tone="green" />
             <StatCard icon={Building} label="Venues" value={loading ? '—' : stats.venues} meta="Registered venues" tone="amber" />
-            <StatCard icon={Users} label="Users" value="—" meta="User admin endpoint not connected" tone="blue" />
+            <StatCard icon={Users} label="Users" value={loading ? '—' : (stats.users ?? '—')} meta="Registered accounts" tone="blue" />
           </div>
           <div className="db-panel">
             <div className="db-panel-header">
@@ -139,25 +496,25 @@ export default function AdminDashboard() {
       )}
 
       {section === 'users' && (
-        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">User management</h2><p className="db-panel-subtitle">Manage platform users.</p></div></div>
-          <div className="db-panel-body"><Empty icon={Users} title="User management not connected" text="A dedicated admin users endpoint is not available in the current backend. Add an admin users API to enable listing and role management here." /></div></div>
+        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">User management</h2><p className="db-panel-subtitle">Search, paginate, change roles, activate or deactivate accounts.</p></div></div>
+          <div className="db-panel-body"><UsersTable currentUserId={user?.id} /></div></div>
       )}
 
       {section === 'organizers' && (
-        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">Organizers</h2><p className="db-panel-subtitle">Organizer accounts and profiles.</p></div></div>
-          <div className="db-panel-body"><Empty icon={Shield} title="Organizer management" text="Organizer profiles are supported by the schema/migrations. An admin management endpoint can be connected here when available." /></div></div>
+        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">Organizers</h2><p className="db-panel-subtitle">Accounts with the organizer role.</p></div></div>
+          <div className="db-panel-body"><UsersTable roleFilter="organizer" currentUserId={user?.id} /></div></div>
       )}
 
       {section === 'events' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Event moderation</h2><p className="db-panel-subtitle">Review events across the platform.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Event moderation</h2><p className="db-panel-subtitle">Publish, cancel, feature or delete any event (admin).</p></div></div>
           <div className="db-panel-body">
             {loading ? <div className="db-skeleton" style={{ height: 140 }} /> : events.length === 0 ? (
               <Empty icon={Calendar} title="No events found" text="Events will appear here when available." />
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th><th>Featured</th><th>Actions</th></tr></thead>
                   <tbody>
                     {events.map((ev) => (
                       <tr key={ev.id}>
@@ -165,6 +522,22 @@ export default function AdminDashboard() {
                         <td>{formatEventDate(ev.start_time || ev.start_datetime || ev.start_date)}</td>
                         <td className="db-table-muted">{getEventLocation(ev)}</td>
                         <td><span className={`db-badge ${ev.status === 'published' ? 'green' : ev.status === 'cancelled' ? 'red' : 'gray'}`}>{ev.status || 'draft'}</span></td>
+                        <td>{ev.is_featured ? <Star size={16} fill="currentColor" color="#D97706" /> : '—'}</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {ev.status === 'draft' && <button type="button" className="db-btn db-btn-primary db-btn-sm" disabled={busyId != null} onClick={() => runEventAction(ev, 'publish')}>Publish</button>}
+                            {ev.status === 'published' && <button type="button" className="db-btn db-btn-ghost db-btn-sm" disabled={busyId != null} onClick={() => runEventAction(ev, 'cancel')}>Cancel</button>}
+                            <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={busyId != null} onClick={() => runEventAction(ev, 'feature')}>{ev.is_featured ? 'Unfeature' : 'Feature'}</button>
+                            <ConfirmButtons
+                              label={<><Trash2 size={13} /> Delete</>}
+                              confirming={confirmKey === `evdel-${ev.id}`}
+                              onAsk={() => setConfirmKey(`evdel-${ev.id}`)}
+                              onCancel={() => setConfirmKey('')}
+                              onConfirm={() => runEventAction(ev, 'delete')}
+                              busy={busyId != null}
+                            />
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -176,18 +549,155 @@ export default function AdminDashboard() {
       )}
 
       {section === 'categories' && (
+        <div style={{ display: 'grid', gap: 20 }}>
+          <div className="db-panel">
+            <div className="db-panel-header"><div><h2 className="db-panel-title">Categories</h2><p className="db-panel-subtitle">Referenced categories are deactivated on delete instead of losing history.</p></div></div>
+            <div className="db-panel-body">
+              {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : categories.length === 0 ? (
+                <Empty icon={Folder} title="No categories found" text="Create the first category below." />
+              ) : (
+                <div className="db-table-wrap">
+                  <table className="db-table">
+                    <thead><tr><th>Name</th><th>Slug</th><th>Description</th><th>Status</th><th>Actions</th></tr></thead>
+                    <tbody>
+                      {categories.map((c) => (
+                        <tr key={c.id || c.slug}>
+                          <td className="db-table-primary">{c.name}</td>
+                          <td className="db-table-muted">{c.slug}</td>
+                          <td className="db-table-muted">{c.description || '—'}</td>
+                          <td><span className={`db-badge ${c.is_active === false ? 'red' : 'green'}`}>{c.is_active === false ? 'inactive' : 'active'}</span></td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => toggleCategory(c)}>{c.is_active === false ? 'Activate' : 'Deactivate'}</button>
+                              <ConfirmButtons
+                                label={<><Trash2 size={13} /> Delete</>}
+                                confirming={confirmKey === `cat-${c.id}`}
+                                onAsk={() => setConfirmKey(`cat-${c.id}`)}
+                                onCancel={() => setConfirmKey('')}
+                                onConfirm={() => deleteCategory(c)}
+                                busy={busyId != null}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <form onSubmit={createCategory} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
+                <div>
+                  <label className="field-label" htmlFor="new-cat">New category</label>
+                  <input id="new-cat" className="input" required value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="e.g. Comedy" />
+                </div>
+                <div style={{ flex: '1 1 260px' }}>
+                  <label className="field-label" htmlFor="new-cat-desc">Description</label>
+                  <input id="new-cat-desc" className="input" value={catDesc} onChange={(e) => setCatDesc(e.target.value)} />
+                </div>
+                <button type="submit" className="db-btn db-btn-primary db-btn-sm">Add category</button>
+              </form>
+            </div>
+          </div>
+
+          <div className="db-panel">
+            <div className="db-panel-header"><div><h2 className="db-panel-title">Venues</h2><p className="db-panel-subtitle">Registered venues available to organizers.</p></div></div>
+            <div className="db-panel-body">
+              {loading ? <div className="db-skeleton" style={{ height: 100 }} /> : venues.length === 0 ? (
+                <Empty icon={Building} title="No venues yet" text="Add venues below so organizers can assign them to events." />
+              ) : (
+                <div className="db-table-wrap">
+                  <table className="db-table">
+                    <thead><tr><th>Name</th><th>City</th><th>Capacity</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {venues.map((v) => (
+                        <tr key={v.id}>
+                          <td className="db-table-primary">{v.name}</td>
+                          <td className="db-table-muted">{v.city}</td>
+                          <td>{v.capacity}</td>
+                          <td><span className={`db-badge ${v.is_active === false ? 'red' : 'green'}`}>{v.is_active === false ? 'inactive' : 'active'}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <form onSubmit={createVenue} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
+                <div><label className="field-label" htmlFor="v-name">Name</label><input id="v-name" className="input" required value={venueForm.name} onChange={(e) => setVenueForm((f) => ({ ...f, name: e.target.value }))} /></div>
+                <div><label className="field-label" htmlFor="v-addr">Address</label><input id="v-addr" className="input" required value={venueForm.address} onChange={(e) => setVenueForm((f) => ({ ...f, address: e.target.value }))} /></div>
+                <div><label className="field-label" htmlFor="v-city">City</label><input id="v-city" className="input" required value={venueForm.city} onChange={(e) => setVenueForm((f) => ({ ...f, city: e.target.value }))} /></div>
+                <div><label className="field-label" htmlFor="v-cap">Capacity</label><input id="v-cap" className="input" type="number" min="1" required value={venueForm.capacity} onChange={(e) => setVenueForm((f) => ({ ...f, capacity: e.target.value }))} /></div>
+                <button type="submit" className="db-btn db-btn-primary db-btn-sm">Add venue</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {section === 'bookings' && (
         <div className="db-panel">
-          <div className="db-panel-header"><div><h2 className="db-panel-title">Categories</h2><p className="db-panel-subtitle">Event categories used across the platform.</p></div></div>
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Registrations</h2><p className="db-panel-subtitle">Bookings for a selected event. Admins can cancel any registration.</p></div></div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : categories.length === 0 ? (
-              <Empty icon={Folder} title="No categories found" text="Categories will appear here once created. Use the categories API to add categories." />
+            {events.length === 0 ? <Empty icon={CreditCard} title="No events" text="Events will appear here once created." /> : (
+              <div style={{ display: 'grid', gap: 16 }}>
+                <EventSelect events={events} value={effectiveEventId} onChange={setSelectedEventId} />
+                {eventRowsError && <div className="db-notice warn">{eventRowsError}</div>}
+                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 140 }} /> : eventRows.length === 0 ? (
+                  <Empty icon={CreditCard} title="No registrations" text="No bookings for this event yet." />
+                ) : (
+                  <div className="db-table-wrap">
+                    <table className="db-table">
+                      <thead><tr><th>Reference</th><th>User ID</th><th>Qty</th><th>Total</th><th>Status</th><th>Action</th></tr></thead>
+                      <tbody>
+                        {eventRows.map((r) => (
+                          <tr key={r.id}>
+                            <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
+                            <td>{r.user_id}</td>
+                            <td>{r.quantity}</td>
+                            <td>{Number(r.total_amount) === 0 ? 'Free' : `₹${Number(r.total_amount || 0).toLocaleString('en-IN')}`}</td>
+                            <td><span className="db-badge purple">{r.status}</span></td>
+                            <td>
+                              {r.status === 'cancelled' ? <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>—</span> : (
+                                <ConfirmButtons
+                                  label="Cancel"
+                                  confirming={confirmKey === `reg-${r.id}`}
+                                  onAsk={() => setConfirmKey(`reg-${r.id}`)}
+                                  onCancel={() => setConfirmKey('')}
+                                  onConfirm={() => cancelRegistration(r)}
+                                  busy={busyId != null}
+                                />
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'payments' && (
+        <div className="db-panel">
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Demo payment records</h2><p className="db-panel-subtitle">Paid registrations across your first 10 events (simulated payments — no real money).</p></div></div>
+          <div className="db-panel-body">
+            {events.length === 0 ? <Empty icon={CreditCard} title="No events" text="Paid bookings will appear here once attendees book paid events." /> : paidRows.length === 0 ? (
+              <Empty icon={CreditCard} title="No demo payments yet" text="Completed demo payments (total above ₹0) will appear here." />
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Name</th><th>Slug</th><th>Description</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>Amount</th><th>Status</th></tr></thead>
                   <tbody>
-                    {categories.map((c) => (
-                      <tr key={c.id || c.slug}><td className="db-table-primary">{c.name}</td><td className="db-table-muted">{c.slug}</td><td className="db-table-muted">{c.description || '—'}</td></tr>
+                    {paidRows.map((r) => (
+                      <tr key={r.id}>
+                        <td>{r.registered_at ? formatEventDate(r.registered_at) : '—'}</td>
+                        <td>{r.event_title}</td>
+                        <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
+                        <td>₹{Number(r.total_amount || 0).toLocaleString('en-IN')}</td>
+                        <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status}</span></td>
+                      </tr>
                     ))}
                   </tbody>
                 </table>
@@ -197,27 +707,134 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {section === 'bookings' && (
-        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">Bookings & payments</h2><p className="db-panel-subtitle">Platform bookings and payment records.</p></div></div>
-          <div className="db-panel-body"><Empty icon={CreditCard} title="Bookings/payments not connected" text="Booking and payment admin endpoints are not exposed in the current backend API. The database schema supports them." /></div></div>
+      {section === 'tickets' && (
+        <div className="db-panel">
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Tickets</h2><p className="db-panel-subtitle">Issued tickets and check-in status for a selected event.</p></div></div>
+          <div className="db-panel-body">
+            {events.length === 0 ? <Empty icon={Ticket} title="No events" text="Tickets will appear here once issued." /> : (
+              <div style={{ display: 'grid', gap: 16 }}>
+                <EventSelect events={events} value={effectiveEventId} onChange={setSelectedEventId} />
+                {eventRowsError && <div className="db-notice warn">{eventRowsError}</div>}
+                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 140 }} /> : eventRows.length === 0 ? (
+                  <Empty icon={Ticket} title="No tickets" text="No tickets have been issued for this event yet." />
+                ) : (
+                  <div className="db-table-wrap">
+                    <table className="db-table">
+                      <thead><tr><th>Ticket</th><th>Status</th><th>Issued</th><th>Checked in</th></tr></thead>
+                      <tbody>
+                        {eventRows.map((t) => (
+                          <tr key={t.id}>
+                            <td className="db-table-primary">{t.ticket_number || `#${t.id}`}</td>
+                            <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : t.status === 'void' ? 'red' : 'purple'}`}>{String(t.status || '').replace('_', ' ')}</span></td>
+                            <td className="db-table-muted">{t.issued_at ? formatEventDate(t.issued_at) : t.created_at ? formatEventDate(t.created_at) : '—'}</td>
+                            <td className="db-table-muted">{t.checked_in_at ? formatEventDate(t.checked_in_at) : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {section === 'reports' && (
-        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">Reports & analytics</h2><p className="db-panel-subtitle">Platform performance overview.</p></div></div>
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">Attendance reports</h2><p className="db-panel-subtitle">Check-in summary and attendee list per event.</p></div>
+            <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={exportAttendance} disabled={!effectiveEventId}><Download size={15} /> Export CSV</button>
+          </div>
           <div className="db-panel-body">
-            <div className="db-stats-grid" style={{ marginBottom: 0 }}>
+            {events.length === 0 ? <Empty icon={BarChart3} title="No events" text="Attendance reports will be available once events exist." /> : (
+              <div style={{ display: 'grid', gap: 16 }}>
+                <EventSelect events={events} value={effectiveEventId} onChange={setSelectedEventId} />
+                {eventRowsError && <div className="db-notice warn">{eventRowsError}</div>}
+                {attendanceSummary && (
+                  <div className="db-stats-grid" style={{ marginBottom: 0 }}>
+                    <StatCard icon={Ticket} label="Tickets issued" value={attendanceSummary.total_tickets ?? attendanceSummary.tickets_issued ?? eventRows.length} meta="For selected event" />
+                    <StatCard icon={Users} label="Checked in" value={attendanceSummary.checked_in ?? '—'} meta="Attendees scanned in" tone="green" />
+                  </div>
+                )}
+                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : eventRows.length === 0 ? (
+                  <Empty icon={BarChart3} title="No attendance records" text="Check-ins for this event will appear here." />
+                ) : (
+                  <div className="db-table-wrap">
+                    <table className="db-table">
+                      <thead><tr><th>Ticket</th><th>Method</th><th>Status</th><th>Checked in</th><th>By (user ID)</th></tr></thead>
+                      <tbody>
+                        {eventRows.map((a, i) => (
+                          <tr key={a.id || i}>
+                            <td className="db-table-primary">{a.ticket_number || (a.ticket_id ? `#${a.ticket_id}` : '—')}</td>
+                            <td>{a.check_in_method || a.method || 'qr'}</td>
+                            <td><span className="db-badge green">{a.status || 'checked_in'}</span></td>
+                            <td className="db-table-muted">{a.checked_in_at ? formatEventDate(a.checked_in_at) : '—'}</td>
+                            <td>{a.checked_in_by ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'analytics' && (
+        <div className="db-panel">
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Analytics</h2><p className="db-panel-subtitle">Platform overview from live API data.</p></div></div>
+          <div className="db-panel-body">
+            <div className="db-stats-grid" style={{ marginBottom: 24 }}>
               <StatCard icon={Calendar} label="Events" value={loading ? '—' : stats.events} meta="From events API" />
-              <StatCard icon={Folder} label="Categories" value={loading ? '—' : stats.categories} meta="From categories API" tone="green" />
+              <StatCard icon={Users} label="Users" value={loading ? '—' : (stats.users ?? '—')} meta="Registered accounts" tone="green" />
               <StatCard icon={Building} label="Venues" value={loading ? '—' : stats.venues} meta="From venues API" tone="amber" />
-              <StatCard icon={BarChart3} label="Revenue" value="—" meta="Payments endpoint not connected" tone="blue" />
+              <StatCard icon={CreditCard} label="Demo revenue" value={`₹${stats.revenue.toLocaleString('en-IN')}`} meta="Confirmed demo payments (first 10 events)" tone="blue" />
             </div>
+            {categoryChart.length === 0 ? (
+              <Empty icon={BarChart3} title="No chart data" text="Events by category will chart here once events exist." />
+            ) : (
+              <div style={{ width: '100%', height: 300 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={categoryChart}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis allowDecimals={false} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="events" fill="#7440E8" name="Events" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {section === 'settings' && (
-        <div className="db-panel"><div className="db-panel-header"><div><h2 className="db-panel-title">Settings</h2><p className="db-panel-subtitle">Platform configuration.</p></div></div>
-          <div className="db-panel-body"><Empty icon={Settings} title="Settings coming soon" text="Platform settings will be available here in a future update." /></div></div>
+        <div className="db-panel">
+          <div className="db-panel-header"><div><h2 className="db-panel-title">Settings</h2><p className="db-panel-subtitle">Platform configuration (environment-managed).</p></div></div>
+          <div className="db-panel-body">
+            <div style={{ display: 'grid', gap: 18, maxWidth: 640 }}>
+              <div><span className="db-table-muted">Signed in as</span><div style={{ fontWeight: 600 }}>{user?.full_name || 'Admin'} ({user?.email || '—'})</div></div>
+              <div><span className="db-table-muted">Role</span><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'admin'}</span></div></div>
+              <div>
+                <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={checkAdmin}><Shield size={15} /> Verify admin authorization</button>
+                {adminCheck && <p style={{ marginTop: 10, fontSize: 14, color: 'var(--text-muted)' }}>{adminCheck}</p>}
+              </div>
+              <p style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+                Database, JWT and CORS settings are managed through server environment variables and are never shown here.
+                Registration-based ticketing is the system of record for bookings and demo payments; the planned bookings/payments tables are not used by the live flow.
+              </p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <Link to="/explore" className="db-btn db-btn-outline db-btn-sm">View storefront</Link>
+                <Link to="/organizer" className="db-btn db-btn-ghost db-btn-sm">Organizer portal</Link>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </DashboardLayout>
   )

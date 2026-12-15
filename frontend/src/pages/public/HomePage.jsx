@@ -5,7 +5,8 @@ import {
   CalendarDays, Tag, Building2, Radio, ArrowRight, Mic2, Briefcase,
   Trophy, Palette, GraduationCap, HeartPulse, PartyPopper, Wrench
 } from 'lucide-react'
-import { eventsApi, categoriesApi } from '../../api/client'
+import { eventsApi, categoriesApi, favoritesApi } from '../../api/client'
+import { useAuth } from '../../context/AuthContext'
 import EventCard from '../../components/EventCard'
 import LiveEventCard from '../../components/LiveEventCard'
 import CategoryCard from '../../components/CategoryCard'
@@ -54,6 +55,7 @@ function normalizeEvent(e) {
 
 export default function HomePage() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadNotice, setLoadNotice] = useState('')
@@ -72,10 +74,18 @@ export default function HomePage() {
       setLoading(true)
       setLoadNotice('')
       try {
-        const [eventsRes, categoriesRes] = await Promise.allSettled([
+        const [eventsRes, categoriesRes, favRes] = await Promise.allSettled([
           eventsApi.list({ status: 'published', page_size: 100 }),
           categoriesApi.list(),
+          user ? favoritesApi.list() : Promise.resolve(null),
         ])
+        if (favRes.status === 'fulfilled' && favRes.value?.data) {
+          const seeded = {}
+          for (const f of normalizeList(favRes.value.data)) {
+            if (f.event_id != null) seeded[f.event_id] = true
+          }
+          setFavorites(seeded)
+        }
         if (!mounted) return
         setDataReady(true)
         if (eventsRes.status === 'fulfilled') {
@@ -101,7 +111,7 @@ export default function HomePage() {
     }
     loadEvents()
     return () => { mounted = false }
-  }, [])
+  }, [user])
 
   const realEvents = events
   const displayEvents = events
@@ -155,10 +165,19 @@ export default function HomePage() {
     navigate(`/explore?${params.toString()}`)
   }
 
-  const toggleFavorite = (event) => {
+  const toggleFavorite = async (event) => {
     const id = event?.id
     if (id === undefined || id === null) return
-    setFavorites((prev) => ({ ...prev, [id]: !prev[id] }))
+    const currentlyFav = !!favorites[id]
+    setFavorites((prev) => ({ ...prev, [id]: !currentlyFav }))
+    if (user) {
+      try {
+        if (currentlyFav) await favoritesApi.remove(id)
+        else await favoritesApi.add(id)
+      } catch {
+        setFavorites((prev) => ({ ...prev, [id]: currentlyFav }))
+      }
+    }
   }
 
   return (

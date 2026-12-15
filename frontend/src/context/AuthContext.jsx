@@ -131,8 +131,21 @@ export const AuthProvider = ({ children }) => {
     }
   }, [token, logout])
 
+  const refreshUser = useCallback(async () => {
+    try {
+      const res = await api.get('/auth/me')
+      if (res?.data) {
+        setUser((prev) => ({ ...prev, ...res.data, role: res.data.role || prev?.role || 'attendee' }))
+        return res.data
+      }
+    } catch {
+      // Session may have expired; keep current user state.
+    }
+    return null
+  }, [])
+
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, logout, refreshToken }}>
+    <AuthContext.Provider value={{ user, token, isLoading, login, logout, refreshToken, refreshUser }}>
       {children}
     </AuthContext.Provider>
   )

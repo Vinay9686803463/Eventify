@@ -1,33 +1,42 @@
 from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 
 from app.core.api_responses import (
     CONFLICT,
     FORBIDDEN,
+    NOT_FOUND,
     RATE_LIMITED,
     UNAUTHORIZED,
     VALIDATION,
     merge,
 )
-from app.core.dependencies import CurrentUser, DatabaseSession, require_roles
+from app.core.dependencies import AdminUser, CurrentUser, DatabaseSession, require_roles
 from app.core.rate_limit import rate_limit
 from app.models.user import User, UserRole
 from app.schemas.auth import (
+    AdminUserUpdate,
+    PasswordChange,
+    ProfileUpdate,
     RefreshTokenRequest,
     TokenResponse,
     UserLogin,
     UserRegister,
     UserResponse,
 )
+from app.schemas.pagination import Page, PaginationParams
 from app.services.auth_service import (
+    admin_update_user,
     authenticate_user,
+    change_password,
     get_user_by_email,
     get_user_from_refresh_token,
     issue_token_pair,
+    list_users_admin,
     register_user,
+    update_profile,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -108,3 +117,63 @@ def profile(user: CurrentUser):
 )
 def admin_check(user: Annotated[User, Depends(require_roles(UserRole.ADMIN))]):
     return {"message": "Admin access granted", "role": user.role}
+
+
+@router.patch(
+    "/me",
+    response_model=UserResponse,
+    summary="Update my profile",
+    responses=merge(UNAUTHORIZED, VALIDATION),
+)
+def update_my_profile(data: ProfileUpdate, db: DatabaseSession, user: CurrentUser):
+    return update_profile(db, user, data)
+
+
+@router.post(
+    "/change-password",
+    response_model=UserResponse,
+    summary="Change my password",
+    responses=merge(UNAUTHORIZED, VALIDATION),
+    dependencies=[Depends(rate_limit)],
+)
+def change_my_password(data: PasswordChange, db: DatabaseSession, user: CurrentUser):
+    return change_password(db, user, data)
+
+
+@router.get(
+    "/users",
+    response_model=Page[UserResponse],
+    summary="List users (admin only)",
+    responses=merge(UNAUTHORIZED, FORBIDDEN, VALIDATION),
+)
+def list_users(
+    db: DatabaseSession,
+    user: AdminUser,
+    pagination: Annotated[PaginationParams, Query()],
+    search: str | None = Query(default=None, max_length=120),
+    role: str | None = Query(default=None, max_length=30),
+    is_active: bool | None = Query(default=None),
+):
+    return list_users_admin(
+        db,
+        search=search,
+        role=role,
+        is_active=is_active,
+        page=pagination.page,
+        page_size=pagination.page_size,
+    )
+
+
+@router.patch(
+    "/users/{user_id}",
+    response_model=UserResponse,
+    summary="Update a user (admin only)",
+    responses=merge(UNAUTHORIZED, FORBIDDEN, NOT_FOUND, VALIDATION),
+)
+def update_user(
+    user_id: int,
+    data: AdminUserUpdate,
+    db: DatabaseSession,
+    user: AdminUser,
+):
+    return admin_update_user(db, actor=user, target_id=user_id, data=data)

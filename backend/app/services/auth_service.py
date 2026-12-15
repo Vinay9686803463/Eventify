@@ -91,3 +91,92 @@ __all__ = [
     "issue_token_pair",
     "register_user",
 ]
+
+
+def update_profile(db: Session, user: User, data) -> User:
+    """Update the signed-in user's own profile (name only)."""
+    if data.full_name is not None:
+        user.full_name = data.full_name
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def change_password(db: Session, user: User, data) -> User:
+    """Change password after verifying the current one.
+
+    Raises a generic 401 without revealing which part failed beyond the
+    fact that the current password did not match.
+    """
+    from fastapi import HTTPException, status
+
+    if not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect",
+        )
+    user.password_hash = hash_password(data.new_password)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def list_users_admin(
+    db: Session,
+    *,
+    search: str | None = None,
+    role: str | None = None,
+    is_active: bool | None = None,
+    page: int = 1,
+    page_size: int = 20,
+):
+    """Admin-only paginated user listing with optional filters."""
+    from sqlalchemy import func
+
+    from app.schemas.pagination import Page
+
+    statement = select(User)
+    if search:
+        like = f"%{search}%"
+        statement = statement.where(User.full_name.ilike(like) | User.email.ilike(like))
+    if role:
+        statement = statement.where(User.role == role)
+    if is_active is not None:
+        statement = statement.where(User.is_active.is_(is_active))
+
+    total = db.scalar(select(func.count()).select_from(statement.subquery())) or 0
+    items = list(
+        db.scalars(
+            statement.order_by(User.id.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    return Page.build(items=items, total=int(total), page=page, page_size=page_size)
+
+
+def admin_update_user(db: Session, *, actor: User, target_id: int, data) -> User:
+    """Admin-only user update with self-protection guards."""
+    from fastapi import HTTPException, status
+
+    target = get_user_by_id(db, target_id)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    if target.id == actor.id and (
+        (data.role is not None and data.role != actor.role) or data.is_active is False
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Administrators cannot demote or deactivate their own account",
+        )
+    if data.full_name is not None:
+        target.full_name = data.full_name
+    if data.role is not None:
+        target.role = data.role.value if hasattr(data.role, "value") else data.role
+    if data.is_active is not None:
+        target.is_active = data.is_active
+    db.commit()
+    db.refresh(target)
+    return target

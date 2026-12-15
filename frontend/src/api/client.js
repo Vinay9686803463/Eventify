@@ -46,6 +46,8 @@ export const authApi = {
   refresh: (data) => api.post('/auth/refresh', data),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
+  updateMe: (data) => api.patch('/auth/me', data),
+  changePassword: (data) => api.post('/auth/change-password', data),
 };
 
 export const eventsApi = {
@@ -55,12 +57,40 @@ export const eventsApi = {
   update: (id, data) => api.patch(`/events/${id}`, data),
   delete: (id) => api.delete(`/events/${id}`),
   availability: (id) => api.get(`/events/${id}/availability`),
-  ticketTypes: (id) => api.get(`/events/${id}/ticket-types`),
+  ticketTypes: (id, params) => api.get(`/events/${id}/ticket-types`, { params }),
   register: (id, payload) => api.post(`/events/${id}/register`, payload),
+  publish: (id) => api.post(`/events/${id}/publish`),
+  cancel: (id) => api.post(`/events/${id}/cancel`),
+  setStatus: (id, status) => api.patch(`/events/${id}/status`, { status }),
+  createTicketType: (eventId, payload) => api.post(`/events/${eventId}/ticket-types`, payload),
+  updateTicketType: (eventId, ticketTypeId, payload) =>
+    api.patch(`/events/${eventId}/ticket-types/${ticketTypeId}`, payload),
 };
 
 export const categoriesApi = {
   list: (params) => api.get('/categories', { params }),
+  create: (data) => api.post('/categories', data),
+  update: (id, data) => api.patch(`/categories/${id}`, data),
+  remove: (id) => api.delete(`/categories/${id}`),
+};
+
+export const venuesApi = {
+  list: (params) => api.get('/venues', { params }),
+  create: (data) => api.post('/venues', data),
+  update: (id, data) => api.patch(`/venues/${id}`, data),
+  remove: (id) => api.delete(`/venues/${id}`),
+};
+
+export const favoritesApi = {
+  list: () => api.get('/favorites/me'),
+  add: (eventId) => api.post(`/favorites/${eventId}`),
+  remove: (eventId) => api.delete(`/favorites/${eventId}`),
+};
+
+export const notificationsApi = {
+  list: () => api.get('/notifications/me'),
+  markRead: (id) => api.post(`/notifications/${id}/read`),
+  markAllRead: () => api.post('/notifications/read-all'),
 };
 
 export const registrationsApi = {
@@ -85,6 +115,7 @@ export const attendanceApi = {
   manualCheckIn: (eventId, ticketId) => api.post(`/events/${eventId}/check-in/manual`, { ticket_id: ticketId }),
   summary: (eventId) => api.get(`/events/${eventId}/attendance/summary`),
   list: (eventId) => api.get(`/events/${eventId}/attendance`),
+  exportCsv: (eventId) => api.get(`/events/${eventId}/attendance/export`, { responseType: 'blob' }),
 };
 
 export const fetchEvents = async (filters = {}) => {
@@ -96,10 +127,15 @@ export default api;
 
 export const organizerApi = {
   myEvents: (params) => api.get('/organizer/events', { params }),
+  eventRegistrations: (eventId) => api.get(`/organizer/events/${eventId}/registrations`),
+  eventTickets: (eventId) => api.get(`/organizer/events/${eventId}/tickets`),
 };
 
 export const adminApi = {
   categories: () => api.get('/categories'),
   venues: () => api.get('/venues'),
   events: (params) => api.get('/events', { params }),
+  users: (params) => api.get('/auth/users', { params }),
+  updateUser: (id, data) => api.patch(`/auth/users/${id}`, data),
+  check: () => api.get('/auth/admin-check'),
 };

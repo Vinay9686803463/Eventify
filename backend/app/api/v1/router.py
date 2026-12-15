@@ -5,6 +5,8 @@ from app.routes.attendance import router as attendance_router
 from app.routes.auth import router as auth_router
 from app.routes.categories import router as categories_router
 from app.routes.events import router as events_router
+from app.routes.favorites import notifications_router
+from app.routes.favorites import router as favorites_router
 from app.routes.organizer import router as organizer_router
 from app.routes.registrations import router as registrations_router
 from app.routes.tickets import router as tickets_router
@@ -21,5 +23,7 @@ api_router.include_router(registrations_router)
 api_router.include_router(tickets_router)
 api_router.include_router(organizer_router)
 api_router.include_router(attendance_router)
+api_router.include_router(favorites_router)
+api_router.include_router(notifications_router)
 
 __all__ = ["api_router"]
