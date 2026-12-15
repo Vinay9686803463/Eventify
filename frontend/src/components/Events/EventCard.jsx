@@ -1,90 +1,50 @@
-import { Link } from 'react-router-dom';
-import { Calendar, MapPin, Ticket, Heart } from 'lucide-react';
+import { Link } from 'react-router-dom'
+import { Calendar, MapPin } from 'lucide-react'
 
-const EventCard = ({ event, showSidebar = false }) => {
-  const isFree = event.is_free || event.price === '0' || event.price === 0;
-  const priceClass = isFree ? 'var(--ac)' : 'var(--accent-blue)';
-  
+const EventCard = ({ event }) => {
+  const isFree = event.is_free || event.price === '0' || event.price === 0 || event.price == null
+  const title = event.title || event.name || 'Untitled event'
+  const slug = event.slug || event.id || ''
+  const date = event.start_date || event.date || 'Date TBA'
+  const location = event.location || event.venue_name || 'Location TBA'
+  const category = event.category_name || event.category || 'Event'
+  const image = event.banner_url || event.image_url || event.image || 'https://images.unsplash.com/photo-1501281668745-f7f57925c3b4?auto=format&fit=crop&w=1200&q=60'
+
   return (
     <Link
-      to={`/event/${event.slug}`}
-      className="group bg-[var(--bg-card)] rounded-2xl overflow-hidden hover-shadow-lg transition-all duration-300"
+      to={`/event/${slug}`}
+      className="group bg-[var(--bg-card)] rounded-2xl overflow-hidden border border-[var(--border)] hover:border-[var(--ac)]/40 transition-all duration-300 block"
     >
-      <div className="relative h-64">
+      <div className="relative h-52 overflow-hidden">
         <img
-          src={event.banner_url || event.image || '/assets/hero.png'}
-          alt={event.title}
-          className="w-full h-full object-cover group-hover:transform group-hover:scale-105 transition-transform duration-500"
+          src={image}
+          alt={title}
+          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+          onError={(e) => { e.currentTarget.src = 'https://images.unsplash.com/photo-1501281668745-f7f57925c3b4?auto=format&fit=crop&w=1200&q=60' }}
         />
-        <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-[var(--bg)] via-transparent to-transparent p-4">
-          <span className="text-xs font-medium bg-[var(--ac-soft)] text-[var(--ac)] px-2 py-1 rounded">{event.category_name}</span>
+        <div className="absolute top-3 left-3">
+          <span className="text-xs font-medium bg-black/60 backdrop-blur text-white px-2 py-1 rounded">{category}</span>
         </div>
       </div>
       <div className="p-5">
-        <h3 className="text-lg font-bold mb-1 line-clamp-2">{event.title}</h3>
+        <h3 className="text-lg font-semibold mb-2 line-clamp-2">{title}</h3>
         <p className="text-sm text-[var(--fc-muted)] line-clamp-2 mb-4">
-          {event.short_description || event.description || 'An upcoming event.'}
+          {event.short_description || event.description || 'Details will be available soon.'}
         </p>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Calendar className="w-3 h-3 text-[var(--ac)] mr-1" />
-            <span className="text-sm text-[var(--fc)]">{event.start_date}</span>
+        <div className="flex items-center justify-between text-sm">
+          <div className="flex items-center gap-2 text-[var(--fc-muted)]">
+            <Calendar className="w-4 h-4 text-[var(--ac)]" />
+            <span>{date}</span>
           </div>
-          <div className="text-right">
-            <span className={priceClass} font-medium>
-              {event.price_display || (isFree ? 'Free' : `$${event.price}`)}
-            </span>
-          </div>
+          <span className="text-[var(--ac)] font-medium">{isFree ? 'Free' : `$${event.price}`}</span>
         </div>
-        <div className="mt-3 flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <MapPin className="w-3 h-3 text-[var(--fc-muted)] mr-1" />
-            <span className="text-xs text-[var(--fc-subtle)]">
-              {event.location || 'Location TBD'}
-            </span>
-          </div>
-          <div className="text-right">
-            <span className="text-[var(--ac)] font-medium">
-              {event.available_seats} seats left
-            </span>
-          </div>
+        <div className="mt-3 flex items-center gap-2 text-xs text-[var(--fc-muted)]">
+          <MapPin className="w-3.5 h-3.5" />
+          <span className="truncate">{location}</span>
         </div>
       </div>
     </Link>
-  );
-};
+  )
+}
 
-// Placeholder when no events
-const EventCardPlaceholder = ({ count = 3 }) => {
-  const placeholders = Array.from({ length: count }, (_, i) => ({ 
-    id: i + 1, 
-    title: `Event ${i + 1}`, 
-    slug: `event-${i + 1}`,
-    category_name: 'Category',
-    start_date: 'Mar 15',
-    price: 'Free',
-    location: 'Location',
-    available_seats: 100,
-  }));
-  
-  return (
-    <div className="grid md:grid-cols-2 gap-6">
-      {placeholders.map((event) => (
-        <article key={event.id} className="border rounded-xl p-6 bg-[var(--bg)]">
-          <h3 className="text-lg font-medium mb-2">{event.title}</h3>
-          <p className="text-sm text-[var(--fc-muted)] mb-4">{event.description || 'An upcoming event.'}</p>
-          <div className="flex items-center gap-2 text-sm">
-            <Calendar className="w-3 h-3 text-[var(--fc-muted)] mr-1" />
-            <span>{event.start_date}</span>
-          </div>
-          <div className="mt-3 pt-3 border-t border-[var(--border)]">
-            <span className="text-[var(--ac)] font-medium">Free</span>
-            <span className="text-[var(--fc-subtle)] ml-2">/{event.available_seats} seats</span>
-          </div>
-        </article>
-      ))}
-    </div>
-  );
-};
-
-export { EventCard, EventCardPlaceholder };
+export { EventCard }

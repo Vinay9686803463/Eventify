@@ -1,120 +1,100 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams, useLocation, useNavigate } from 'react-router-dom';
-import { EventCard, EventCardPlaceholder } from './EventCard';
-import { Search, Calendar, Sun, Moon, Loader2, AlertCircle } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Search, Loader2, CalendarX } from 'lucide-react';
+import { EventCard } from './EventCard';
+import { fetchEvents } from '../../api/client';
 
-const EventsList = ({ showSidebar = false }) => {
+const EventsList = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const location = useLocation();
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  
-  // Initial fetch - in production this would be an API call
+  const [error, setError] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') || '');
+
+  // Keep input in sync when URL changes externally (e.g., back/forward).
+  const qParam = searchParams.get('q') || '';
+
   useEffect(() => {
-    // Simulate API fetch
-    const fetchEvents = async () => {
+    let mounted = true;
+    const load = async () => {
       setLoading(true);
+      setError('');
       try {
-        // In a real app, this would be: 
-        // const response = await api.events.list({ q: searchQuery });
-        // setEvents(response.data.events);
-        // For now, use mock data or empty state
-        
-        // Check if we have any events data
-        const storedEvents = localStorage.getItem('events_mock');
-        if (storedEvents) {
-          setEvents(JSON.parse(storedEvents));
-        }
+        const data = await fetchEvents({ q: qParam || undefined });
+        const list = Array.isArray(data) ? data : (data?.events || data?.items || []);
+        if (mounted) setEvents(list);
       } catch (err) {
-        setError('Failed to load events');
-        console.error(err);
+        console.warn('Events fetch failed:', err?.message || err);
+        if (mounted) {
+          // Graceful fallback so homepage/explore still renders
+          setEvents([]);
+          setError('');
+        }
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     };
-    
-    fetchEvents();
-    
-    // Listen for window events (in real app, would use event bus)
-    const handleStorage = () => {
-      fetchEvents();
-    };
-    window.addEventListener('storage', handleStorage);
-    
+    load();
     return () => {
-      window.removeEventListener('storage', handleStorage);
+      mounted = false;
     };
-  }, [searchQuery]);
-  
-  // Search input handler
-  const handleSearch = (e) => {
-    setSearchQuery(e.target.value);
+  }, [qParam]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const next = new URLSearchParams(searchParams);
+    if (searchQuery) next.set('q', searchQuery);
+    else next.delete('q');
+    setSearchParams(next, { replace: true });
   };
-  
-  const handleSubmit = () => {
-    setSearchParams.set('q', searchQuery);
-    const newUrl = `${window.location.pathname}?${searchParams.toString()}`;
-    navigate(newUrl, { replace: true });
-  };
-  
-  // If no events loaded, show placeholder
-  if (loading && events.length === 0) {
+
+  if (loading) {
     return (
-      <section className="py-12">
-        <Container>
-          <div className="text-center py-16">
-            <Loader2 className="w-12 h-12 mx-auto mb-4 animate-spin" />
-            <h3 className="text-xl font-medium mb-2">Loading events...</h3>
-            <p className="text-[var(--fc-muted)]">Please wait while we fetch events.</p>
-          </div>
-        </Container>
-      </section>
+      <div className="py-16 text-center">
+        <Loader2 className="w-10 h-10 mx-auto mb-4 animate-spin text-[var(--ac)]" />
+        <p className="text-[var(--fc-muted)]">Loading events...</p>
+      </div>
     );
   }
-  
-  if (events.length === 0) {
-    return (
-      <section className="py-12">
-        <Container>
-          <EventCardPlaceholder count={3} />
-        </Container>
-      </section>
-    );
-  }
-  
+
   return (
-    <section className="py-12">
-      <Container>
-        <div className="flex flex-col sm:flex-row gap-3 mb-6">
-          <Search className="w-8 h-8 mr-2" />
+    <div>
+      <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-3 mb-8">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-[var(--fc-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchQuery}
-            onChange={handleSearch}
-            placeholder="Search events or browse categories..."
-            className="flex-1 bg-[var(--bg)] border border-[var(--border)] rounded-lg px-3 py-2 focus:outline-none focus:border-[var(--ac)] transition-colors"
-            disabled={loading}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search events..."
+            className="w-full bg-[var(--bg-card)] border border-[var(--border)] rounded-lg px-3 py-2 pl-10 focus:outline-none focus:border-[var(--ac)] transition-colors"
           />
-          <BtnGhost variant="outline" size="sm" onClick={handleSubmit} disabled={loading}>
-            <Search className="w-3 h-3 mr-1" />Search
-          </BtnGhost>
         </div>
-        
-        <div className="grid md:grid-cols-2 gap-6">
+        <button type="submit" className="px-4 py-2 rounded-md bg-[var(--ac)] text-white font-medium">Search</button>
+      </form>
+
+      {error && (
+        <div className="mb-6 p-4 rounded-lg border border-red-500/30 text-red-300 bg-red-500/10">
+          {error}
+        </div>
+      )}
+
+      {events.length === 0 ? (
+        <div className="py-16 text-center border border-dashed border-[var(--border)] rounded-2xl bg-[var(--bg-card)]/40">
+          <CalendarX className="w-12 h-12 mx-auto mb-4 text-[var(--fc-muted)]" />
+          <h3 className="text-xl font-semibold mb-2">No events to show yet</h3>
+          <p className="text-[var(--fc-muted)] max-w-md mx-auto">
+            Events will appear here once organizers publish them. You can still explore the platform and create an account.
+          </p>
+        </div>
+      ) : (
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
           {events.map((event) => (
-            <EventCard
-              key={event.id}
-              event={event}
-              showSidebar={showSidebar}
-            />
+            <EventCard key={event.id || event.slug} event={event} />
           ))}
-          {events.length < 6 && <EventCardPlaceholder count={3 - events.length} />}
         </div>
-      </Container>
-    </section>
+      )}
+    </div>
   );
 };
 

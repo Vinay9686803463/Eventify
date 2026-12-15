@@ -1,151 +1,88 @@
-import { useEffect } from 'react';
-import { useAuth } from '../../context/AuthContext';
-import { Container } from '../../styles';
-import { Home, Users, Calendar, Folder, Building, Settings, Shield } from 'lucide-react';
+import { useState } from 'react'
+import { useAuth } from '../../context/AuthContext'
+import Container from '../../components/ui/Container'
+import { Home, Users, Calendar, Folder, Building, Settings } from 'lucide-react'
 
 const AdminDashboard = () => {
-  const { user, isLoading } = useAuth();
-  
-  if (!user) {
-    window.localStorage.removeItem('token');
-    return null;
-  }
-  
-  if (user.role !== 'admin') {
-    window.localStorage.removeItem('token');
-    return null;
-  }
-  
-  const [section, setSection] = useState('overview');
-  
+  const { user } = useAuth()
+  const [section, setSection] = useState('overview')
+
+  const navItems = [
+    { key: 'overview', label: 'Overview', icon: Home },
+    { key: 'users', label: 'Users', icon: Users },
+    { key: 'events', label: 'Events', icon: Calendar },
+    { key: 'categories', label: 'Categories', icon: Folder },
+    { key: 'venues', label: 'Venues', icon: Building },
+    { key: 'settings', label: 'Settings', icon: Settings },
+  ]
+
   return (
-    <section className="min-h-screen bg-background">
-      <Container max-w-7xl>
-        <header className="flex items-center justify-between mb-8">
+    <section className="min-h-[calc(100vh-64px)] py-10">
+      <Container>
+        <div className="mb-8">
+          <p className="text-[var(--ac)] font-medium mb-2">Admin</p>
           <h1 className="text-3xl font-bold">Admin Panel</h1>
-          
-          <button onClick={() => window.localStorage.removeItem('token')} className="btn btn-ghost">
-            Logout
-          </button>
-        </header>
-        
-        <div className="flex gap-2 rounded-md bg-[1e1e1e] p-1">
-          <button
-            key="overview"
-            onClick={() => setSection('overview')}
-            className="flex-1 py-2 px-2 rounded-md text-sm font-medium transition-colors admin-nav-item"
-          >
-            <Home className="w-4 h-4 mr-2" />Overview
-          </button>
-          <button
-            key="users"
-            onClick={() => setSection('users')}
-            className="flex-1 py-2 px-2 rounded-md text-sm font-medium transition-colors admin-nav-item"
-          >
-            <Users className="w-4 h-4 mr-2" />Users
-          </button>
-          <button
-            key="events"
-            onClick={() => setSection('events')}
-            className="flex-1 py-2 px-2 rounded-md text-sm font-medium transition-colors admin-nav-item"
-          >
-            <Calendar className="w-4 h-4 mr-2" />Events
-          </button>
-          <button
-            key="categories"
-            onClick={() => setSection('categories')}
-            className="flex-1 py-2 px-2 rounded-md text-sm font-medium transition-colors admin-nav-item"
-          >
-            <Folder className="w-4 h-4 mr-2" />Categories
-          </button>
-          <button
-            key="venues"
-            onClick={() => setSection('venues')}
-            className="flex-1 py-2 px-2 rounded-md text-sm font-medium transition-colors admin-nav-item"
-          >
-            <Building className="w-4 h-4 mr-2" />Venues
-          </button>
-          <button
-            key="settings"
-            onClick={() => setSection('settings')}
-            className="flex-1 py-2 px-2 rounded-md text-sm font-medium transition-colors admin-nav-item"
-          >
-            <Settings className="w-4 h-4 mr-2" />Settings
-          </button>
+          <p className="text-[var(--fc-muted)] mt-2">Platform management for Eventify.</p>
         </div>
-        
-        {/* Content sections */}
-        {section === 'overview' && (
-          <div className="py-12">
-            <h2 className="text-3xl font-bold mb-6">Admin Overview</h2>
-            <p className="text-[6b6375] mb-8">
-              Welcome to the admin panel. Manage users, events, and platform settings.
-            </p>
-          </div>
-        )}
-        
-        {section === 'users' && (
-          <div className="py-12">
-            <h2 className="text-3xl font-bold mb-6">User Management</h2>
-            <p className="text-[6b6375] mb-6">
-              Manage platform users and their roles.
-            </p>
-            <div className="bg-[1e1e1a] rounded-2xl p-6">
-              <p className="text-[6b6375]">User management UI coming soon.</p>
+
+        <div className="flex flex-wrap gap-2 mb-8">
+          {navItems.map((item) => (
+            <button
+              key={item.key}
+              onClick={() => setSection(item.key)}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm border transition-colors ${
+                section === item.key
+                  ? 'bg-[var(--ac-soft)] text-[var(--ac)] border-[var(--ac)]/30'
+                  : 'bg-[var(--bg-card)] text-[var(--fc-muted)] border-[var(--border)] hover:text-[var(--fc)]'
+              }`}
+            >
+              <item.icon className="w-4 h-4" />
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-8">
+          {section === 'overview' && (
+            <div>
+              <h2 className="text-xl font-semibold mb-2">Overview</h2>
+              <p className="text-[var(--fc-muted)]">Welcome, {user?.full_name || user?.email || 'Admin'}. Use the tabs to manage the platform. Data will populate as backend admin endpoints are connected.</p>
             </div>
-          </div>
-        )}
-        
-        {section === 'events' && (
-          <div className="py-12">
-            <h2 className="text-3xl font-bold mb-6">Event Management</h2>
-            <p className="text-[6b6375] mb-6">
-              Manage all events on the platform.
-            </p>
-            <div className="bg-[1e1e1a] rounded-2xl p-6">
-              <p className="text-[6b6375]">Event management UI coming soon.</p>
+          )}
+          {section === 'users' && (
+            <div>
+              <h2 className="text-xl font-semibold mb-2">Users</h2>
+              <p className="text-[var(--fc-muted)]">User management UI will connect to admin endpoints when available.</p>
             </div>
-          </div>
-        )}
-        
-        {section === 'categories' && (
-          <div className="py-12">
-            <h2 className="text-3xl font-bold mb-6">Category Management</h2>
-            <p className="text-[6b6375] mb-6">
-              Manage event categories.
-            </p>
-            <div className="bg-[1e1e1a] rounded-2xl p-6">
-              <p className="text-[6b6375]">Category management UI coming soon.</p>
+          )}
+          {section === 'events' && (
+            <div>
+              <h2 className="text-xl font-semibold mb-2">Events</h2>
+              <p className="text-[var(--fc-muted)]">Event moderation and management will appear here.</p>
             </div>
-          </div>
-        )}
-        
-        {section === 'venues' && (
-          <div className="py-12">
-            <h2 className="text-3xl font-bold mb-6">Venue Management</h2>
-            <p className="text-[6b6375] mb-6">
-              Manage event venues.
-            </p>
-            <div className="bg-[1e1e1a] rounded-2xl p-6">
-              <p className="text-[6b6375]">Venue management UI coming soon.</p>
+          )}
+          {section === 'categories' && (
+            <div>
+              <h2 className="text-xl font-semibold mb-2">Categories</h2>
+              <p className="text-[var(--fc-muted)]">Category management will connect to the categories API.</p>
             </div>
-          </div>
-        )}
-        
-        {section === 'settings' && (
-          <div className="py-12">
-            <h2 className="text-3xl font-bold mb-6">Platform Settings</h2>
-            <p className="text-[6b6375] mb-6">
-              Configure platform-wide settings.
-            </p>
-            <div className="bg-[1e1e1a] rounded-2xl p-6">
-              <p className="text-[6b6375]">Settings UI coming soon.</p>
+          )}
+          {section === 'venues' && (
+            <div>
+              <h2 className="text-xl font-semibold mb-2">Venues</h2>
+              <p className="text-[var(--fc-muted)]">Venue management will connect to the venues API.</p>
             </div>
-          </div>
-        )}
+          )}
+          {section === 'settings' && (
+            <div>
+              <h2 className="text-xl font-semibold mb-2">Settings</h2>
+              <p className="text-[var(--fc-muted)]">Platform settings will be available here.</p>
+            </div>
+          )}
+        </div>
       </Container>
     </section>
-  );
-};
+  )
+}
 
-export default AdminDashboard;
+export default AdminDashboard

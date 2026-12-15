@@ -1,214 +1,139 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+/* eslint-disable react-refresh/only-export-components */
+import { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import api, { authApi } from '../api/client'
 
-// Create context with default values
-const AuthContext = createContext({
-  user: null,
-  token: null,
-  isLoading: true,
-  login: () => {},
-  logout: () => {},
-  refreshToken: () => {},
-});
+const AuthContext = createContext(null)
 
-// Custom hook to use auth context
 export const useAuth = () => {
-  const context = useContext(AuthContext);
+  const context = useContext(AuthContext)
   if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
+    throw new Error('useAuth must be used within an AuthProvider')
   }
-  return context;
-};
+  return context
+}
 
-// Auth provider component
+function decodeToken(token) {
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1]))
+    return {
+      id: payload.sub,
+      email: payload.email,
+      full_name: payload.full_name || payload.name || '',
+      role: payload.role || 'attendee',
+    }
+  } catch {
+    return null
+  }
+}
+
+function readInitialAuth() {
+  try {
+    const stored = localStorage.getItem('token')
+    if (!stored) return { token: null, user: null }
+    const decoded = decodeToken(stored)
+    if (!decoded) {
+      localStorage.removeItem('token')
+      return { token: null, user: null }
+    }
+    return { token: stored, user: decoded }
+  } catch {
+    return { token: null, user: null }
+  }
+}
+
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [token, setToken] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const initial = readInitialAuth()
+  const [user, setUser] = useState(initial.user)
+  const [token, setToken] = useState(initial.token)
+  const isLoading = false
 
-  // Check for existing token on mount
   useEffect(() => {
-    const loadToken = () => {
-      try {
-        const stored = localStorage.getItem('token');
-        if (stored) {
-          setToken(stored);
-          // Decode payload to get user info
-          const payload = JSON.parse(atob(stored.split('.')[1]));
-          setUser({
-            id: payload.sub,
-            email: payload.email,
-            full_name: payload.full_name,
-            role: payload.role,
-          });
+    // Best-effort hydrate profile when a token exists.
+    if (!initial.token) return
+    let cancelled = false
+    api.get('/auth/me')
+      .then((res) => {
+        const me = res?.data
+        if (!cancelled && me) {
+          setUser((prev) => ({
+            ...prev,
+            ...me,
+            role: me.role || prev?.role || 'attendee',
+          }))
         }
-      } catch (e) {
-        console.error('Failed to load token', e);
-        localStorage.removeItem('token');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    loadToken();
-  }, []);
-
-  // Login function
-  const login = async (credentials) => {
-    setIsLoading(true);
-    try {
-      const response = await fetch('/api/v1/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(credentials),
-        credentials: 'include',
-      });
-      
-      if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData.detail || 'Login failed');
-      }
-      
-      const data = await response.json();
-      // Store token in localStorage
-      if (data.access_token) {
-        localStorage.setItem('token', data.access_token);
-        setToken(data.access_token);
-        // Decode payload
-        try {
-          const payload = JSON.parse(atob(data.access_token.split('.')[1]));
-          setUser({
-            id: payload.sub,
-            email: payload.email,
-            full_name: payload.full_name,
-            role: payload.role,
-          });
-        } catch {}
-      }
-      return data;
-    } catch (error) {
-      throw error;
-    } finally {
-      setIsLoading(false);
+      })
+      .catch(() => {
+        // Ignore: token may be expired/invalid or backend unavailable.
+      })
+    return () => {
+      cancelled = true
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
-  // Logout function
-  const logout = () => {
-    try {
-      localStorage.removeItem('token');
-      sessionStorage.removeItem('token');
-    } catch (e) {}
-    setToken(null);
-    setUser(null);
-  };
-
-  // Refresh token function
-  const refreshToken = async () => {
-    try {
-      const response = await fetch('/api/v1/auth/refresh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: token }),
-        credentials: 'include',
-      });
-      
-      if (!response.ok) {
-        logout();
-        throw new Error('Session expired');
-      }
-      
-      const data = await response.json();
-      if (data.access_token) {
-        localStorage.setItem('token', data.access_token);
-        setToken(data.access_token);
-        try {
-          const payload = JSON.parse(atob(data.access_token.split('.')[1]));
-          setUser({
-            id: payload.sub,
-            email: payload.email,
-            full_name: payload.full_name,
-            role: payload.role,
-          });
-        } catch {}
-      }
-      return data;
-    } catch (error) {
-      logout();
-      throw error;
+  const login = useCallback(async (credentials) => {
+    const res = await authApi.login(credentials)
+    const data = res?.data || {}
+    const accessToken = data.access_token || data.token
+    if (!accessToken) {
+      throw new Error('Login response missing access token')
     }
-  };
+    localStorage.setItem('token', accessToken)
+    setToken(accessToken)
+    const decoded = decodeToken(accessToken)
+    const nextUser = decoded || { email: credentials.email, role: 'attendee' }
+    setUser(nextUser)
+
+    try {
+      const meRes = await api.get('/auth/me')
+      if (meRes?.data) {
+        setUser((prev) => ({ ...prev, ...meRes.data, role: meRes.data.role || prev?.role || 'attendee' }))
+      }
+    } catch {
+      // ignore profile hydration failure
+    }
+    return data
+  }, [])
+
+  const logout = useCallback(() => {
+    try {
+      localStorage.removeItem('token')
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      sessionStorage.removeItem('token')
+    } catch {
+      // ignore storage errors
+    }
+    setToken(null)
+    setUser(null)
+    authApi.logout().catch(() => {
+      // ignore server logout failure
+    })
+  }, [])
+
+  const refreshToken = useCallback(async () => {
+    try {
+      const res = await authApi.refresh({ refresh_token: token })
+      const data = res?.data || {}
+      if (data.access_token) {
+        localStorage.setItem('token', data.access_token)
+        setToken(data.access_token)
+        const decoded = decodeToken(data.access_token)
+        if (decoded) setUser(decoded)
+        return data
+      }
+      throw new Error('No access token')
+    } catch (err) {
+      logout()
+      throw err
+    }
+  }, [token, logout])
 
   return (
-    <AuthContext
-      value={{
-        user,
-        token,
-        isLoading,
-        login,
-        logout,
-        refreshToken,
-      }}
-    >
+    <AuthContext.Provider value={{ user, token, isLoading, login, logout, refreshToken }}>
       {children}
-    </AuthContext>
-  );
-};
-
-// Check if user is authenticated (for route guarding)
-export const useAuthStatus = () => {
-  const { user, isLoading, login, logout } = useAuth();
-  
-  const isAuthenticated = !!user;
-  
-  const handleUnauthenticated = (navigate) => {
-    if (!isLoading && !isAuthenticated) {
-      logout();
-      navigate('/login', { replace: true });
-    }
-  };
-  
-  return { user, isLoading, isAuthenticated, handleUnauthenticated };
-};
-
-// Check if user has required role
-export const useRole = (allowedRoles) => {
-  const { user } = useAuth();
-  
-  const hasRole = allowedRoles.some((role) => user?.role === role);
-  
-  return { user, hasRole };
-};
-
-// Protected route component
-export const ProtectedRoute = ({ children, allowedRoles = ['attendee', 'organizer', 'admin'] }) => {
-  const { user, isLoading, isAuthenticated, handleUnauthenticated } = useAuthStatus();
-  
-  if (isLoading) {
-    return null; // or a loading skeleton
-  }
-  
-  if (!isAuthenticated) {
-    return null; // Will redirect
-  }
-  
-  // Check role
-  const hasAllowedRole = allowedRoles.some((role) => user?.role === role);
-  
-  if (!hasAllowedRole) {
-    // Redirect based on role - attendees go to homepage, etc.
-    return null;
-  }
-  
-  return children;
-};
-
-// Public route - always visible
-export const PublicRoute = ({ children }) => {
-  const { user, isLoading } = useAuthStatus();
-  
-  if (isLoading) {
-    return null;
-  }
-  
-  return children;
-};
+    </AuthContext.Provider>
+  )
+}
