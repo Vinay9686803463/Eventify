@@ -36,94 +36,24 @@ const categoryDefs = [
   { name: 'Workshops', icon: Wrench, slug: 'workshops' },
 ]
 
-// Clearly-labeled visual previews used only when the API has no published events yet.
-// They are never presented as real database records.
-const previewEvents = [
+// Development-only preview data. Never shown in normal production mode.
+const SHOW_DEMO_PREVIEWS = import.meta.env.DEV && import.meta.env.VITE_SHOW_DEMO_PREVIEWS === 'true'
+const previewEvents = SHOW_DEMO_PREVIEWS ? [
   {
     id: 'preview-1',
-    title: 'Neon Nights Music Festival',
-    description: 'A live music experience with top artists, immersive lights, and unforgettable energy.',
+    title: '[Demo] Neon Nights Music Festival',
+    description: 'Demo preview card (development only).',
     category_name: 'Music',
     start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 5).toISOString(),
     end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 5 + 1000 * 60 * 60 * 4).toISOString(),
     city: 'Mumbai',
-    venue_name: 'Marine Drive Arena',
+    venue_name: 'Demo Venue',
     min_price: 1499,
     is_free: false,
     banner_url: getEventImage({ category_name: 'Music' }),
     is_preview: true,
   },
-  {
-    id: 'preview-2',
-    title: 'FutureTech Summit 2026',
-    description: 'Leaders and builders exploring AI, product, and the future of software.',
-    category_name: 'Technology',
-    start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 12).toISOString(),
-    end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 12 + 1000 * 60 * 60 * 8).toISOString(),
-    city: 'Bengaluru',
-    venue_name: 'Innovation Convention Center',
-    min_price: 2499,
-    is_free: false,
-    banner_url: getEventImage({ category_name: 'Technology' }),
-    is_preview: true,
-  },
-  {
-    id: 'preview-3',
-    title: 'Founders & Coffee Meetup',
-    description: 'A relaxed morning for founders, creators, and operators to connect.',
-    category_name: 'Business',
-    start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 2).toISOString(),
-    end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 2 + 1000 * 60 * 60 * 3).toISOString(),
-    city: 'Pune',
-    venue_name: 'The Work Club',
-    min_price: 0,
-    is_free: true,
-    banner_url: getEventImage({ category_name: 'Business' }),
-    is_preview: true,
-  },
-  {
-    id: 'preview-4',
-    title: 'Street Food Carnival',
-    description: 'Taste the city’s best flavors with live music and family-friendly fun.',
-    category_name: 'Food & Drink',
-    start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 8).toISOString(),
-    end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 8 + 1000 * 60 * 60 * 6).toISOString(),
-    city: 'Delhi',
-    venue_name: 'Central Park Grounds',
-    min_price: 499,
-    is_free: false,
-    banner_url: getEventImage({ category_name: 'Food' }),
-    is_preview: true,
-  },
-  {
-    id: 'preview-5',
-    title: 'Design Sprint Workshop',
-    description: 'Hands-on workshop to ideate, prototype, and test ideas in one day.',
-    category_name: 'Workshop',
-    start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 15).toISOString(),
-    end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 15 + 1000 * 60 * 60 * 5).toISOString(),
-    city: 'Hyderabad',
-    venue_name: 'Studio 21',
-    min_price: 999,
-    is_free: false,
-    banner_url: getEventImage({ category_name: 'Workshop' }),
-    is_preview: true,
-  },
-  {
-    id: 'preview-6',
-    title: 'City Marathon 10K',
-    description: 'Run with the community and celebrate fitness, energy, and spirit.',
-    category_name: 'Sports',
-    start_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 20).toISOString(),
-    end_date: new Date(Date.now() + 1000 * 60 * 60 * 24 * 20 + 1000 * 60 * 60 * 4).toISOString(),
-    city: 'Chennai',
-    venue_name: 'Riverside Track',
-    min_price: 799,
-    is_free: false,
-    banner_url: getEventImage({ category_name: 'Sports' }),
-    is_preview: true,
-  },
-]
+] : []
 
 function normalizeEvent(e) {
   if (!e || typeof e !== 'object') return null
@@ -147,6 +77,7 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true)
   const [loadNotice, setLoadNotice] = useState('')
   const [usingPreview, setUsingPreview] = useState(false)
+  const [dataReady, setDataReady] = useState(false)
   const [favorites, setFavorites] = useState({})
 
   const [search, setSearch] = useState('')
@@ -163,21 +94,25 @@ export default function HomePage() {
         const res = await eventsApi.list({ status: 'published' })
         const list = normalizeList(res?.data).map(normalizeEvent).filter((e) => e && e.title)
         if (!mounted) return
+        setDataReady(true)
         if (list.length > 0) {
           setEvents(list)
           setUsingPreview(false)
         } else {
-          // No published events from API yet: show labeled previews for visual completeness.
-          setEvents(previewEvents)
-          setUsingPreview(true)
+          setEvents(SHOW_DEMO_PREVIEWS ? previewEvents : [])
+          setUsingPreview(SHOW_DEMO_PREVIEWS && previewEvents.length > 0)
         }
       } catch (err) {
         console.warn('Failed to load events:', err?.message || err)
         if (!mounted) return
-        // API unavailable: show labeled previews so the homepage still communicates the product.
-        setEvents(previewEvents)
-        setUsingPreview(true)
-        setLoadNotice('Live event data is unavailable right now. Showing sample previews.')
+        setEvents(SHOW_DEMO_PREVIEWS ? previewEvents : [])
+        setUsingPreview(SHOW_DEMO_PREVIEWS && previewEvents.length > 0)
+        const status = err?.response?.status
+        if (status === 503) {
+          setLoadNotice('Live event data is temporarily unavailable because the database setup is not ready.')
+        } else {
+          setLoadNotice('Live event data could not be loaded right now. Please try again.')
+        }
       } finally {
         if (mounted) setLoading(false)
       }
@@ -320,28 +255,28 @@ export default function HomePage() {
             <div className="stat-item">
               <div className="stat-icon"><CalendarDays size={22} /></div>
               <div>
-                <div className="stat-value">{stats.hasReal ? stats.total : '—'}</div>
+                <div className="stat-value">{dataReady ? stats.total : '—'}</div>
                 <div className="stat-label">Published events</div>
               </div>
             </div>
             <div className="stat-item">
               <div className="stat-icon"><Tag size={22} /></div>
               <div>
-                <div className="stat-value">{stats.hasReal ? stats.categories : categoryDefs.length}</div>
-                <div className="stat-label">{stats.hasReal ? 'Event categories' : 'Categories to explore'}</div>
+                <div className="stat-value">{dataReady && stats.hasReal ? stats.categories : categoryDefs.length}</div>
+                <div className="stat-label">{dataReady && stats.hasReal ? 'Event categories' : 'Categories to explore'}</div>
               </div>
             </div>
             <div className="stat-item">
               <div className="stat-icon"><Building2 size={22} /></div>
               <div>
-                <div className="stat-value">{stats.hasReal ? stats.cities : '—'}</div>
+                <div className="stat-value">{dataReady ? stats.cities : '—'}</div>
                 <div className="stat-label">Cities</div>
               </div>
             </div>
             <div className="stat-item">
               <div className="stat-icon"><Radio size={22} /></div>
               <div>
-                <div className="stat-value">{stats.hasReal ? stats.live : '0'}</div>
+                <div className="stat-value">{dataReady ? stats.live : '—'}</div>
                 <div className="stat-label">Happening now</div>
               </div>
             </div>
@@ -393,9 +328,9 @@ export default function HomePage() {
               <p className="section-kicker">✨ Don't miss out</p>
               <h2 className="section-title">Featured Events</h2>
               <p className="section-subtitle">Discover popular events and experiences worth planning for.</p>
-              {usingPreview && (
-                <p style={{ marginTop: 10, fontSize: 13, color: '#7C5BC7', fontWeight: 500 }}>
-                  {loadNotice || 'Sample previews shown for design — real published events will appear here automatically.'}
+              {(usingPreview || loadNotice) && (
+                <p style={{ marginTop: 10, fontSize: 13, color: loadNotice && !usingPreview ? '#B45309' : '#7C5BC7', fontWeight: 500 }}>
+                  {loadNotice || 'Development preview cards (explicitly enabled) — not real event records.'}
                 </p>
               )}
             </div>

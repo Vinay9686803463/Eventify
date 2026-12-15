@@ -10,9 +10,7 @@ import {
   LogOut,
   Menu,
   Search,
-  Settings,
   User,
-  X,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
@@ -45,10 +43,14 @@ export default function DashboardLayout({
     return () => document.removeEventListener('mousedown', onDocClick)
   }, [])
 
-  useEffect(() => {
+  // Close transient menus whenever the route changes.
+  const routeKey = location.pathname + location.search
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey)
+  if (prevRouteKey !== routeKey) {
+    setPrevRouteKey(routeKey)
     setMobileOpen(false)
     setUserMenuOpen(false)
-  }, [location.pathname, location.search])
+  }
 
   const crumbs = useMemo(() => {
     const parts = location.pathname.split('/').filter(Boolean)

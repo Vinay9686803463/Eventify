@@ -1,43 +1,51 @@
 import { useAuth } from '../../context/AuthContext'
-import Container from '../../components/ui/Container'
-import { User, Mail, Shield } from 'lucide-react'
+import DashboardLayout from '../../components/layout/DashboardLayout'
+import { Home, CalendarCheck2, Ticket, User, Compass, Bell, Heart, Settings } from 'lucide-react'
 
-const ProfilePage = () => {
+const NAV = [
+  { key: 'overview', label: 'Overview', icon: Home, to: '/attendee' },
+  { key: 'explore', label: 'Explore Events', icon: Compass, to: '/explore' },
+  { key: 'registrations', label: 'My Registrations', icon: CalendarCheck2, to: '/attendee' },
+  { key: 'tickets', label: 'My Tickets', icon: Ticket, to: '/attendee' },
+  { key: 'saved', label: 'Saved Events', icon: Heart, to: '/attendee' },
+  { key: 'notifications', label: 'Notifications', icon: Bell, to: '/attendee' },
+  { key: 'profile', label: 'My Profile', icon: User, to: '/attendee/profile', active: true },
+  { key: 'settings', label: 'Settings', icon: Settings, to: '/attendee' },
+]
+
+export default function ProfilePage() {
   const { user } = useAuth()
-
   return (
-    <section className="min-h-[calc(100vh-64px)] py-10">
-      <Container className="max-w-2xl">
-        <div className="mb-8">
-          <p className="text-[var(--ac)] font-medium mb-2">Account</p>
-          <h1 className="text-3xl font-bold">Profile</h1>
+    <DashboardLayout
+      title="My profile"
+      subtitle="Your Eventify account information."
+      navItems={NAV}
+    >
+      <div className="db-panel" style={{ maxWidth: 760 }}>
+        <div className="db-panel-header">
+          <div>
+            <h2 className="db-panel-title">Account details</h2>
+            <p className="db-panel-subtitle">Personal information associated with your account.</p>
+          </div>
         </div>
-        <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-8 space-y-6">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-full bg-[var(--ac-soft)] flex items-center justify-center">
-              <User className="w-6 h-6 text-[var(--ac)]" />
+        <div className="db-panel-body">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 24 }}>
+            <div className="db-avatar" style={{ width: 56, height: 56, fontSize: 20, borderRadius: 16 }}>
+              {(user?.full_name || user?.email || 'U').trim()[0].toUpperCase()}
             </div>
             <div>
-              <div className="font-semibold text-lg">{user?.full_name || 'User'}</div>
-              <div className="text-[var(--fc-muted)] text-sm capitalize">{user?.role || 'attendee'}</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: '#18212F' }}>{user?.full_name || 'User'}</div>
+              <div style={{ fontSize: 14, color: '#64748B' }}>{user?.email || '—'}</div>
             </div>
           </div>
-          <div className="border-t border-[var(--border)] pt-6 space-y-4">
-            <div className="flex items-center gap-3 text-sm">
-              <Mail className="w-4 h-4 text-[var(--fc-muted)]" />
-              <span className="text-[var(--fc-muted)]">Email:</span>
-              <span>{user?.email || '—'}</span>
-            </div>
-            <div className="flex items-center gap-3 text-sm">
-              <Shield className="w-4 h-4 text-[var(--fc-muted)]" />
-              <span className="text-[var(--fc-muted)]">Role:</span>
-              <span className="capitalize">{user?.role || 'attendee'}</span>
-            </div>
+          <div style={{ display: 'grid', gap: 18, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+            <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Full name</div><div className="db-table-primary">{user?.full_name || '—'}</div></div>
+            <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Email</div><div className="db-table-primary">{user?.email || '—'}</div></div>
+            <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Role</div><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'attendee'}</span></div></div>
+            <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Account status</div><div><span className="db-badge green">Active</span></div></div>
           </div>
         </div>
-      </Container>
-    </section>
+      </div>
+    </DashboardLayout>
   )
 }
-
-export default ProfilePage

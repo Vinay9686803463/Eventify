@@ -94,14 +94,14 @@ export default function AttendeeDashboard() {
     return () => { mounted = false }
   }, [])
 
+  const [now] = useState(() => Date.now())
   const upcoming = useMemo(() => {
-    const now = Date.now()
     return registrations.filter((r) => {
       const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
       const t = d ? new Date(d).getTime() : NaN
       return Number.isNaN(t) ? true : t >= now
     })
-  }, [registrations])
+  }, [registrations, now])
 
   const stats = useMemo(() => ({
     upcoming: upcoming.length,

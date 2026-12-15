@@ -61,9 +61,30 @@ export const categoriesApi = {
   list: (params) => api.get('/categories', { params }),
 };
 
+export const registrationsApi = {
+  myRegistrations: () => api.get('/registrations/me'),
+  detail: (id) => api.get(`/registrations/${id}`),
+  cancel: (id) => api.post(`/registrations/${id}/cancel`),
+};
+
+export const ticketsApi = {
+  myTickets: () => api.get('/tickets/me'),
+  detail: (id) => api.get(`/tickets/${id}`),
+};
+
 export const fetchEvents = async (filters = {}) => {
   const response = await eventsApi.list(filters);
   return response.data;
 };
 
 export default api;
+
+export const organizerApi = {
+  myEvents: (params) => api.get('/organizer/events', { params }),
+};
+
+export const adminApi = {
+  categories: () => api.get('/categories'),
+  venues: () => api.get('/venues'),
+  events: (params) => api.get('/events', { params }),
+};
