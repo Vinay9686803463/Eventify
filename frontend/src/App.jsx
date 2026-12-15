@@ -61,10 +61,10 @@ export default function App() {
         <Route path="/login" element={<PublicOnlyRoute><SiteLayout><LoginPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/register" element={<PublicOnlyRoute><SiteLayout><RegisterPage /></SiteLayout></PublicOnlyRoute>} />
 
-        <Route path="/attendee" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><SiteLayout><AttendeeDashboard /></SiteLayout></ProtectedRoute>} />
-        <Route path="/attendee/profile" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><SiteLayout><ProfilePage /></SiteLayout></ProtectedRoute>} />
-        <Route path="/organizer" element={<ProtectedRoute roles={['organizer', 'admin']}><SiteLayout><OrganizerDashboard /></SiteLayout></ProtectedRoute>} />
-        <Route path="/admin" element={<ProtectedRoute roles={['admin']}><SiteLayout><AdminDashboard /></SiteLayout></ProtectedRoute>} />
+        <Route path="/attendee" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><AttendeeDashboard /></ProtectedRoute>} />
+        <Route path="/attendee/profile" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><ProfilePage /></ProtectedRoute>} />
+        <Route path="/organizer" element={<ProtectedRoute roles={['organizer', 'admin']}><OrganizerDashboard /></ProtectedRoute>} />
+        <Route path="/admin" element={<ProtectedRoute roles={['admin']}><AdminDashboard /></ProtectedRoute>} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

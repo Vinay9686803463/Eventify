@@ -1,6 +1,7 @@
 [tool.ruff]
 line-length = 88
 target-version = "py314"
+# cSpell:ignore venv
 extend-exclude = [".venv", ".venv-backup", "migrations"]
 
 [tool.ruff.lint]
@@ -10,6 +11,7 @@ select = ["E", "F", "I", "B", "UP"]
 quote-style = "double"
 indent-style = "space"
 
+# cSpell:ignore pytest testpaths addopts
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

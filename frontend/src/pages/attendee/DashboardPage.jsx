@@ -1,103 +1,351 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  Bell,
+  Calendar,
+  CalendarCheck2,
+  Compass,
+  Heart,
+  Home,
+  Settings,
+  Ticket,
+  User,
+} from 'lucide-react'
+import DashboardLayout from '../../components/layout/DashboardLayout'
+import { eventsApi, registrationsApi, ticketsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
-import Container from '../../components/ui/Container'
-import { Home, Folder, Ticket, User, Calendar } from 'lucide-react'
+import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
-const AttendeeDashboard = () => {
-  const { user } = useAuth()
-  const [section, setSection] = useState('overview')
+const NAV = [
+  { key: 'overview', label: 'Overview', icon: Home },
+  { key: 'explore', label: 'Explore Events', icon: Compass },
+  { key: 'registrations', label: 'My Registrations', icon: CalendarCheck2 },
+  { key: 'tickets', label: 'My Tickets', icon: Ticket },
+  { key: 'saved', label: 'Saved Events', icon: Heart },
+  { key: 'notifications', label: 'Notifications', icon: Bell },
+  { key: 'profile', label: 'My Profile', icon: User },
+  { key: 'settings', label: 'Settings', icon: Settings },
+]
 
-  const navItems = [
-    { key: 'overview', label: 'Overview', icon: Home },
-    { key: 'registrations', label: 'My Registrations', icon: Folder },
-    { key: 'tickets', label: 'My Tickets', icon: Ticket },
-    { key: 'profile', label: 'Profile', icon: User },
-  ]
-
+function StatCard({ icon: Icon, label, value, meta, tone }) {
   return (
-    <section className="min-h-[calc(100vh-64px)] py-10">
-      <Container>
-        <div className="mb-8">
-          <p className="text-[var(--ac)] font-medium mb-2">Attendee</p>
-          <h1 className="text-3xl font-bold">Dashboard</h1>
-          <p className="text-[var(--fc-muted)] mt-2">Welcome back{user?.full_name ? `, ${user.full_name}` : ''}.</p>
-        </div>
-
-        <div className="flex flex-wrap gap-2 mb-8">
-          {navItems.map((item) => (
-            <button
-              key={item.key}
-              onClick={() => setSection(item.key)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm border transition-colors ${
-                section === item.key
-                  ? 'bg-[var(--ac-soft)] text-[var(--ac)] border-[var(--ac)]/30'
-                  : 'bg-[var(--bg-card)] text-[var(--fc-muted)] border-[var(--border)] hover:text-[var(--fc)]'
-              }`}
-            >
-              <item.icon className="w-4 h-4" />
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        {section === 'overview' && (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-6">
-              <Calendar className="w-6 h-6 text-[var(--ac)] mb-3" />
-              <div className="text-2xl font-bold">0</div>
-              <div className="text-sm text-[var(--fc-muted)]">Upcoming events</div>
-            </div>
-            <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-6">
-              <Folder className="w-6 h-6 text-[var(--ac)] mb-3" />
-              <div className="text-2xl font-bold">0</div>
-              <div className="text-sm text-[var(--fc-muted)]">Registrations</div>
-            </div>
-            <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-6">
-              <Ticket className="w-6 h-6 text-[var(--ac)] mb-3" />
-              <div className="text-2xl font-bold">0</div>
-              <div className="text-sm text-[var(--fc-muted)]">Tickets</div>
-            </div>
-          </div>
-        )}
-
-        {section === 'registrations' && (
-          <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-8 text-center">
-            <Folder className="w-10 h-10 text-[var(--fc-muted)] mx-auto mb-3" />
-            <h2 className="text-xl font-semibold mb-2">No registrations yet</h2>
-            <p className="text-[var(--fc-muted)]">When you register for events, they’ll show up here.</p>
-          </div>
-        )}
-
-        {section === 'tickets' && (
-          <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-8 text-center">
-            <Ticket className="w-10 h-10 text-[var(--fc-muted)] mx-auto mb-3" />
-            <h2 className="text-xl font-semibold mb-2">No tickets yet</h2>
-            <p className="text-[var(--fc-muted)]">Your tickets will appear here after registration.</p>
-          </div>
-        )}
-
-        {section === 'profile' && (
-          <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-8 max-w-xl">
-            <h2 className="text-xl font-semibold mb-6">Profile</h2>
-            <div className="space-y-4 text-sm">
-              <div>
-                <div className="text-[var(--fc-muted)] mb-1">Name</div>
-                <div className="font-medium">{user?.full_name || '—'}</div>
-              </div>
-              <div>
-                <div className="text-[var(--fc-muted)] mb-1">Email</div>
-                <div className="font-medium">{user?.email || '—'}</div>
-              </div>
-              <div>
-                <div className="text-[var(--fc-muted)] mb-1">Role</div>
-                <div className="font-medium capitalize">{user?.role || 'attendee'}</div>
-              </div>
-            </div>
-          </div>
-        )}
-      </Container>
-    </section>
+    <div className="db-stat-card">
+      <div className="db-stat-top">
+        <div className="db-stat-label">{label}</div>
+        <div className={`db-stat-icon ${tone || ''}`}><Icon size={20} /></div>
+      </div>
+      <div className="db-stat-value">{value}</div>
+      {meta && <div className="db-stat-meta">{meta}</div>}
+    </div>
   )
 }
 
-export default AttendeeDashboard
+function Empty({ icon: Icon, title, text, action }) {
+  return (
+    <div className="db-empty">
+      <div className="db-empty-icon"><Icon size={24} /></div>
+      <h3 className="db-empty-title">{title}</h3>
+      <p className="db-empty-text">{text}</p>
+      {action && <div className="db-empty-actions">{action}</div>}
+    </div>
+  )
+}
+
+export default function AttendeeDashboard() {
+  const { user } = useAuth()
+  const [section, setSection] = useState('overview')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [registrations, setRegistrations] = useState([])
+  const [tickets, setTickets] = useState([])
+  const [recommended, setRecommended] = useState([])
+  const [savedIds] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('eventify_saved_events') || '[]') } catch { return [] }
+  })
+
+  useEffect(() => {
+    let mounted = true
+    async function load() {
+      setLoading(true)
+      setError('')
+      try {
+        const [regRes, ticketRes, recRes] = await Promise.allSettled([
+          registrationsApi.myRegistrations(),
+          ticketsApi.myTickets(),
+          eventsApi.list({ page_size: 4 }),
+        ])
+
+        if (!mounted) return
+        if (regRes.status === 'fulfilled') setRegistrations(normalizeList(regRes.value?.data))
+        if (ticketRes.status === 'fulfilled') setTickets(normalizeList(ticketRes.value?.data))
+        if (recRes.status === 'fulfilled') setRecommended(normalizeList(recRes.value?.data).slice(0, 4))
+
+        const failed = [regRes, ticketRes].filter((r) => r.status === 'rejected')
+        if (failed.length === 2) {
+          setError('Could not load your dashboard data right now. Please try again.')
+        } else if (failed.length === 1) {
+          setError('Some dashboard data could not be loaded. Showing available information.')
+        }
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+    load()
+    return () => { mounted = false }
+  }, [])
+
+  const upcoming = useMemo(() => {
+    const now = Date.now()
+    return registrations.filter((r) => {
+      const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
+      const t = d ? new Date(d).getTime() : NaN
+      return Number.isNaN(t) ? true : t >= now
+    })
+  }, [registrations])
+
+  const stats = useMemo(() => ({
+    upcoming: upcoming.length,
+    registrations: registrations.length,
+    tickets: tickets.length,
+    saved: Array.isArray(savedIds) ? savedIds.length : 0,
+  }), [upcoming, registrations, tickets, savedIds])
+
+  const navItems = NAV.map((item) => ({
+    ...item,
+    active: section === item.key,
+    onClick: item.key === 'explore' ? undefined : () => setSection(item.key),
+    to: item.key === 'explore' ? '/explore' : undefined,
+  }))
+
+  const title = NAV.find((n) => n.key === section)?.label || 'Dashboard'
+
+  return (
+    <DashboardLayout
+      title={section === 'overview' ? `Welcome back, ${user?.full_name?.split(' ')[0] || 'there'}` : title}
+      subtitle={section === 'overview'
+        ? 'Track your registrations, tickets, and upcoming events in one place.'
+        : 'Manage your Eventify attendee experience.'}
+      navItems={navItems}
+      actions={section !== 'overview' ? <Link to="/explore" className="db-btn db-btn-primary">Explore events</Link> : <Link to="/explore" className="db-btn db-btn-primary">Browse events</Link>}
+    >
+      {error && <div className="db-notice warn">{error}</div>}
+
+      {section === 'overview' && (
+        <>
+          <div className="db-stats-grid">
+            <StatCard icon={Calendar} label="Upcoming events" value={loading ? '—' : stats.upcoming} meta="Events you're registered for" tone="" />
+            <StatCard icon={CalendarCheck2} label="Registrations" value={loading ? '—' : stats.registrations} meta="Total registrations" tone="green" />
+            <StatCard icon={Ticket} label="My tickets" value={loading ? '—' : stats.tickets} meta="Tickets available" tone="amber" />
+            <StatCard icon={Heart} label="Saved events" value={loading ? '—' : stats.saved} meta="Saved on this device" tone="blue" />
+          </div>
+
+          <div className="db-grid-2">
+            <div className="db-panel">
+              <div className="db-panel-header">
+                <div>
+                  <h2 className="db-panel-title">Upcoming bookings</h2>
+                  <p className="db-panel-subtitle">Your next registered events.</p>
+                </div>
+                <button className="db-btn db-btn-ghost db-btn-sm" onClick={() => setSection('registrations')}>View all</button>
+              </div>
+              <div className="db-panel-body">
+                {loading ? (
+                  <div style={{ display: 'grid', gap: 12 }}>
+                    {[1,2,3].map(i => <div key={i} className="db-skeleton" style={{ height: 56 }} />)}
+                  </div>
+                ) : upcoming.length === 0 ? (
+                  <Empty icon={Calendar} title="No upcoming events" text="When you register for an event, it will appear here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Find events</Link>} />
+                ) : (
+                  <div className="db-list">
+                    {upcoming.slice(0, 4).map((r) => (
+                      <div className="db-list-item" key={r.id || r.registration_id}>
+                        <div>
+                          <p className="db-list-title">{r.event?.title || r.event_title || 'Event'}</p>
+                          <p className="db-list-meta">{formatEventDate(r.event?.start_time || r.event?.start_datetime || r.event_start_time)} · {getEventLocation(r.event || r)}</p>
+                        </div>
+                        <span className={`db-badge ${r.status === 'cancelled' ? 'red' : 'green'}`}>{r.status || 'registered'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="db-panel">
+              <div className="db-panel-header">
+                <div>
+                  <h2 className="db-panel-title">Recent activity</h2>
+                  <p className="db-panel-subtitle">Latest account activity.</p>
+                </div>
+              </div>
+              <div className="db-panel-body">
+                {loading ? (
+                  <div style={{ display: 'grid', gap: 12 }}>{[1,2,3].map(i => <div key={i} className="db-skeleton" style={{ height: 44 }} />)}</div>
+                ) : registrations.length === 0 && tickets.length === 0 ? (
+                  <Empty icon={Bell} title="No activity yet" text="Your registrations and ticket activity will show up here." />
+                ) : (
+                  <div className="db-list">
+                    {registrations.slice(0, 3).map((r) => (
+                      <div className="db-list-item" key={`reg-${r.id}`}>
+                        <div>
+                          <p className="db-list-title">Registered for {r.event?.title || r.event_title || 'an event'}</p>
+                          <p className="db-list-meta">{r.created_at ? formatEventDate(r.created_at) : 'Recent'}</p>
+                        </div>
+                      </div>
+                    ))}
+                    {tickets.slice(0, 2).map((t) => (
+                      <div className="db-list-item" key={`tic-${t.id}`}>
+                        <div>
+                          <p className="db-list-title">Ticket issued</p>
+                          <p className="db-list-meta">{t.ticket_code || t.ticket_number || `Ticket #${t.id}`}</p>
+                        </div>
+                        <span className="db-badge purple">{t.status || 'active'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="db-panel">
+            <div className="db-panel-header">
+              <div>
+                <h2 className="db-panel-title">Recommended events</h2>
+                <p className="db-panel-subtitle">Discover events you might like.</p>
+              </div>
+              <Link to="/explore" className="db-btn db-btn-ghost db-btn-sm">Explore all</Link>
+            </div>
+            <div className="db-panel-body">
+              {recommended.length === 0 ? (
+                <Empty icon={Compass} title="No recommendations yet" text="Published events will appear here once they are available." action={<Link to="/explore" className="db-btn db-btn-outline db-btn-sm">Browse events</Link>} />
+              ) : (
+                <div className="db-table-wrap">
+                  <table className="db-table">
+                    <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {recommended.map((ev) => (
+                        <tr key={ev.id}>
+                          <td><Link to={`/event/${ev.id}`} className="db-table-primary" style={{ textDecoration: 'none' }}>{ev.title || ev.name}</Link></td>
+                          <td>{formatEventDate(ev.start_date || ev.start_time || ev.date)}</td>
+                          <td className="db-table-muted">{getEventLocation(ev)}</td>
+                          <td><span className="db-badge green">{ev.status || 'published'}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {section === 'registrations' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">My registrations</h2><p className="db-panel-subtitle">Events you have registered for.</p></div>
+          </div>
+          <div className="db-panel-body">
+            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : registrations.length === 0 ? (
+              <Empty icon={CalendarCheck2} title="No registrations yet" text="When you register for events, they’ll show up here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Explore events</Link>} />
+            ) : (
+              <div className="db-table-wrap">
+                <table className="db-table">
+                  <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
+                  <tbody>
+                    {registrations.map((r) => (
+                      <tr key={r.id}>
+                        <td className="db-table-primary">{r.event?.title || r.event_title || 'Event'}</td>
+                        <td>{formatEventDate(r.event?.start_time || r.event?.start_datetime || r.event_start_time)}</td>
+                        <td className="db-table-muted">{getEventLocation(r.event || r)}</td>
+                        <td><span className={`db-badge ${r.status === 'cancelled' ? 'red' : 'green'}`}>{r.status || 'registered'}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'tickets' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">My tickets</h2><p className="db-panel-subtitle">Your issued tickets and check-in status.</p></div>
+          </div>
+          <div className="db-panel-body">
+            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : tickets.length === 0 ? (
+              <Empty icon={Ticket} title="No tickets yet" text="Tickets will appear here after you register for an event." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Find events</Link>} />
+            ) : (
+              <div className="db-table-wrap">
+                <table className="db-table">
+                  <thead><tr><th>Ticket</th><th>Event</th><th>Status</th><th>Issued</th></tr></thead>
+                  <tbody>
+                    {tickets.map((t) => (
+                      <tr key={t.id}>
+                        <td className="db-table-primary">{t.ticket_code || t.ticket_number || `#${t.id}`}</td>
+                        <td>{t.event?.title || t.event_title || '—'}</td>
+                        <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.status || 'active'}</span></td>
+                        <td className="db-table-muted">{t.created_at ? formatEventDate(t.created_at) : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {section === 'saved' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">Saved events</h2><p className="db-panel-subtitle">Events you saved on this device.</p></div>
+          </div>
+          <div className="db-panel-body">
+            <Empty icon={Heart} title="Saved events" text={stats.saved > 0 ? `You have ${stats.saved} saved event(s) on this device. Open Explore to view and manage them.` : "You haven't saved any events yet. Tap the heart on an event to save it."} action={<Link to="/explore" className="db-btn db-btn-outline db-btn-sm">Browse events</Link>} />
+          </div>
+        </div>
+      )}
+
+      {section === 'notifications' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">Notifications</h2><p className="db-panel-subtitle">Updates about your events and account.</p></div>
+          </div>
+          <div className="db-panel-body">
+            <Empty icon={Bell} title="No notifications yet" text="Notifications will appear here when there are updates about your registrations or events." />
+          </div>
+        </div>
+      )}
+
+      {section === 'profile' && (
+        <div className="db-panel" style={{ maxWidth: 760 }}>
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">My profile</h2><p className="db-panel-subtitle">Your account information.</p></div>
+          </div>
+          <div className="db-panel-body">
+            <div style={{ display: 'grid', gap: 18 }}>
+              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Full name</div><div className="db-table-primary">{user?.full_name || '—'}</div></div>
+              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Email</div><div className="db-table-primary">{user?.email || '—'}</div></div>
+              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Role</div><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'attendee'}</span></div></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {section === 'settings' && (
+        <div className="db-panel">
+          <div className="db-panel-header">
+            <div><h2 className="db-panel-title">Settings</h2><p className="db-panel-subtitle">Account and notification preferences.</p></div>
+          </div>
+          <div className="db-panel-body">
+            <Empty icon={Settings} title="Settings coming soon" text="Account preferences and notification controls will be available here in a future update." />
+          </div>
+        </div>
+      )}
+    </DashboardLayout>
+  )
+}
