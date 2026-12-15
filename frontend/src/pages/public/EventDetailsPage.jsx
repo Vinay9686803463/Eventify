@@ -3,8 +3,9 @@ import { useParams, Link, useNavigate } from 'react-router-dom'
 import {
   Calendar, MapPin, Clock, ArrowLeft, Heart, Share2, User, Tag,
   Minus, Plus, ShieldCheck, Ticket, AlertCircle, Loader2,
+  CalendarPlus, Star,
 } from 'lucide-react'
-import { eventsApi } from '../../api/client'
+import { eventsApi, reviewsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import EmptyState from '../../components/ui/EmptyState'
 import {
@@ -18,6 +19,203 @@ function inr(value) {
   const n = Number(value)
   if (!Number.isFinite(n)) return '—'
   return n === 0 ? 'Free' : `₹${n.toLocaleString('en-IN')}`
+}
+
+function icsStamp(date) {
+  return new Date(date).toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
+}
+
+function downloadIcs(event) {
+  if (!event?.start_date) return
+  const location = getEventLocation(event)
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Eventify//Events//EN',
+    'BEGIN:VEVENT',
+    `UID:event-${event.id}@eventify`,
+    `DTSTAMP:${icsStamp(new Date())}`,
+    `DTSTART:${icsStamp(event.start_date)}`,
+    `DTEND:${icsStamp(event.end_date || event.start_date)}`,
+    `SUMMARY:${String(event.title || 'Eventify event').replace(/,/g, '\\,')}`,
+    `LOCATION:${location.replace(/,/g, '\\,')}`,
+    `DESCRIPTION:${String(event.description || '').replace(/\n/g, '\\n').replace(/,/g, '\\,')}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ]
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `event-${event.id}.ics`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+function Stars({ value }) {
+  return (
+    <span aria-label={`Rated ${value} out of 5`} style={{ display: 'inline-flex', gap: 2 }}>
+      {[1, 2, 3, 4, 5].map((s) => (
+        <Star key={s} size={15} color={s <= Math.round(value) ? '#D97706' : '#CBD5E1'} fill={s <= Math.round(value) ? '#D97706' : 'none'} />
+      ))}
+    </span>
+  )
+}
+
+function ReviewsSection({ event, user }) {
+  const [reviews, setReviews] = useState([])
+  const [summary, setSummary] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [rating, setRating] = useState(5)
+  const [comment, setComment] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
+
+  useEffect(() => {
+    if (!event?.id) return
+    let mounted = true
+    const load = async () => {
+      try {
+        const [listRes, sumRes] = await Promise.allSettled([
+          reviewsApi.list(event.id),
+          reviewsApi.summary(event.id),
+        ])
+        if (!mounted) return
+        if (listRes.status === 'fulfilled') setReviews(normalizeList(listRes.value?.data))
+        if (sumRes.status === 'fulfilled') setSummary(sumRes.value?.data || null)
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+    load()
+    return () => { mounted = false }
+  }, [event?.id, refreshKey])
+
+  const myReview = user ? reviews.find((r) => r.user_id === user.id) : null
+
+  const submit = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      if (myReview && editing) {
+        await reviewsApi.update(event.id, myReview.id, { rating, comment: comment.trim() || null })
+      } else {
+        await reviewsApi.create(event.id, { rating, comment: comment.trim() || null })
+      }
+      setEditing(false)
+      setComment('')
+      setRating(5)
+      setRefreshKey((k) => k + 1)
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not save your review.'
+      setError(typeof msg === 'string' ? msg : 'Could not save your review.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const removeMine = async () => {
+    if (!myReview) return
+    try {
+      await reviewsApi.remove(event.id, myReview.id)
+      setEditing(false)
+      setRefreshKey((k) => k + 1)
+    } catch (err) {
+      const msg = err?.response?.data?.detail || 'Could not delete your review.'
+      setError(typeof msg === 'string' ? msg : 'Could not delete your review.')
+    }
+  }
+
+  return (
+    <div className="detail-card" style={{ marginTop: 20 }}>
+      <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 6 }}>Reviews</h2>
+      {summary && (
+        <p style={{ color: 'var(--text-muted)', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Stars value={summary.average_rating || 0} />
+          <span>
+            {summary.average_rating != null ? `${summary.average_rating} average` : 'No ratings yet'}
+            {' '}· {summary.review_count} review(s)
+          </span>
+        </p>
+      )}
+
+      {loading ? (
+        <div className="skeleton skeleton-line" style={{ width: '70%', height: 18 }} />
+      ) : reviews.length === 0 ? (
+        <p style={{ color: 'var(--text-muted)' }}>No reviews yet. Attendees with a confirmed booking can share the first one.</p>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginBottom: 20 }}>
+          {reviews.map((r) => (
+            <div key={r.id} style={{ borderBottom: '1px solid var(--border-light)', paddingBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <Stars value={r.rating} />
+                <strong>{r.user_name || 'Attendee'}</strong>
+                <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>{r.created_at ? formatEventDate(r.created_at) : ''}</span>
+                {user && r.user_id === user.id && (
+                  <>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setRating(r.rating); setComment(r.comment || ''); setEditing(true) }}>Edit</button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={removeMine}>Delete</button>
+                  </>
+                )}
+              </div>
+              {r.comment && <p style={{ color: 'var(--text-muted)', marginTop: 6, lineHeight: 1.7 }}>{r.comment}</p>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {user && (!myReview || editing) && (
+        <form onSubmit={submit} style={{ display: 'grid', gap: 12, borderTop: '1px solid var(--border-light)', paddingTop: 18 }}>
+          <p style={{ fontWeight: 600 }}>{editing ? 'Edit your review' : 'Write a review'}</p>
+          {error && (
+            <div className="alert alert-error" style={{ display: 'flex', gap: 8 }}>
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>{error}</span>
+            </div>
+          )}
+          <div>
+            <span className="field-label">Your rating</span>
+            <div style={{ display: 'flex', gap: 4 }} role="radiogroup" aria-label="Rating">
+              {[1, 2, 3, 4, 5].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  role="radio"
+                  aria-checked={rating === s}
+                  aria-label={`${s} star${s > 1 ? 's' : ''}`}
+                  onClick={() => setRating(s)}
+                  style={{ padding: 4, borderRadius: 8 }}
+                >
+                  <Star size={22} color={s <= rating ? '#D97706' : '#CBD5E1'} fill={s <= rating ? '#D97706' : 'none'} />
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="field-label" htmlFor="review-comment">Review (optional)</label>
+            <textarea id="review-comment" className="input" rows={3} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="How was the event?" />
+          </div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>{busy ? 'Saving…' : editing ? 'Save review' : 'Post review'}</button>
+            {editing && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>Cancel</button>}
+          </div>
+          {!myReview && (
+            <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>Only attendees with a confirmed booking can review. The server checks eligibility.</p>
+          )}
+        </form>
+      )}
+      {!user && (
+        <p style={{ color: 'var(--text-muted)', fontSize: 14 }}>
+          <Link to="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Sign in</Link> with a booked account to write a review.
+        </p>
+      )}
+    </div>
+  )
 }
 
 export default function EventDetailsPage() {
@@ -227,6 +425,9 @@ export default function EventDetailsPage() {
                 <button type="button" className="icon-btn" aria-label="Share event" onClick={handleShare}>
                   <Share2 size={18} />
                 </button>
+                <button type="button" className="icon-btn" aria-label="Add to calendar (.ics)" onClick={() => downloadIcs(event)}>
+                  <CalendarPlus size={18} />
+                </button>
               </div>
             </div>
 
@@ -275,6 +476,8 @@ export default function EventDetailsPage() {
                 {event.description || 'The organizer has not added a detailed description yet. Check back soon for more information about this event.'}
               </p>
             </div>
+
+            <ReviewsSection event={event} user={user} />
           </div>
 
           <aside className="booking-card">

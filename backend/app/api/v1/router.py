@@ -10,6 +10,7 @@ from app.routes.favorites import notifications_router
 from app.routes.favorites import router as favorites_router
 from app.routes.organizer import router as organizer_router
 from app.routes.registrations import router as registrations_router
+from app.routes.reviews import router as reviews_router
 from app.routes.tickets import router as tickets_router
 from app.routes.venues import router as venues_router
 
@@ -27,5 +28,6 @@ api_router.include_router(attendance_router)
 api_router.include_router(favorites_router)
 api_router.include_router(notifications_router)
 api_router.include_router(admin_router)
+api_router.include_router(reviews_router)
 
 __all__ = ["api_router"]

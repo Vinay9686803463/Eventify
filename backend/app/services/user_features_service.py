@@ -106,3 +106,20 @@ def mark_all_notifications_read(db: Session, *, user: User) -> int:
     if notifications:
         db.commit()
     return len(notifications)
+
+
+def create_notification(
+    db: Session,
+    *,
+    user_id: int,
+    type: str,
+    title: str,
+    message: str,
+) -> Notification:
+    """Insert one in-app notification (flushed; caller controls commit)."""
+    notification = Notification(
+        user_id=user_id, type=type, title=title, message=message, is_read=False
+    )
+    db.add(notification)
+    db.flush()
+    return notification

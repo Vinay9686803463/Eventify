@@ -24,13 +24,51 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor for error handling
+let refreshPromise = null;
+
+async function refreshAccessToken() {
+  const refreshToken = localStorage.getItem('refresh_token');
+  if (!refreshToken) return null;
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${baseURL}/auth/refresh`, { refresh_token: refreshToken }, { timeout: 15000 })
+      .then((res) => {
+        const data = res?.data || {};
+        if (data.access_token) {
+          localStorage.setItem('token', data.access_token);
+          if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token);
+          return data.access_token;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+// Response interceptor: on 401, try one silent refresh + retry, else clear session.
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
+  async (error) => {
+    const config = error?.config;
+    const url = config?.url || '';
+    const isAuthEndpoint = url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/register');
+    if (error?.response?.status === 401 && config && !config._retried && !isAuthEndpoint) {
+      const newToken = await refreshAccessToken();
+      if (newToken) {
+        config._retried = true;
+        config.headers = config.headers || {};
+        config.headers.Authorization = `Bearer ${newToken}`;
+        return api(config);
+      }
+    }
+    if (error?.response?.status === 401) {
       try {
         localStorage.removeItem('token');
+        localStorage.removeItem('refresh_token');
       } catch {
         // ignore storage errors
       }
@@ -48,6 +86,8 @@ export const authApi = {
   me: () => api.get('/auth/me'),
   updateMe: (data) => api.patch('/auth/me', data),
   changePassword: (data) => api.post('/auth/change-password', data),
+  forgotPassword: (email) => api.post('/auth/forgot-password', { email }),
+  resetPassword: (token, newPassword) => api.post('/auth/reset-password', { token, new_password: newPassword }),
 };
 
 export const eventsApi = {
@@ -93,12 +133,21 @@ export const notificationsApi = {
   markAllRead: () => api.post('/notifications/read-all'),
 };
 
+export const reviewsApi = {
+  list: (eventId) => api.get(`/events/${eventId}/reviews`),
+  summary: (eventId) => api.get(`/events/${eventId}/reviews/summary`),
+  create: (eventId, payload) => api.post(`/events/${eventId}/reviews`, payload),
+  update: (eventId, reviewId, payload) => api.patch(`/events/${eventId}/reviews/${reviewId}`, payload),
+  remove: (eventId, reviewId) => api.delete(`/events/${eventId}/reviews/${reviewId}`),
+};
+
 export const registrationsApi = {
   myRegistrations: () => api.get('/registrations/me'),
   detail: (id) => api.get(`/registrations/${id}`),
   cancel: (id) => api.post(`/registrations/${id}/cancel`),
   // Simulated demo payment. outcome: 'success' | 'failed' | 'cancelled'.
   payDemo: (id, outcome) => api.post(`/registrations/${id}/payment-demo`, { outcome }),
+  receipt: (id) => api.get(`/registrations/${id}/receipt`, { responseType: 'blob' }),
 };
 
 export const ticketsApi = {
@@ -118,17 +167,12 @@ export const attendanceApi = {
   exportCsv: (eventId) => api.get(`/events/${eventId}/attendance/export`, { responseType: 'blob' }),
 };
 
-export const fetchEvents = async (filters = {}) => {
-  const response = await eventsApi.list(filters);
-  return response.data;
-};
-
-export default api;
-
 export const organizerApi = {
   myEvents: (params) => api.get('/organizer/events', { params }),
   eventRegistrations: (eventId) => api.get(`/organizer/events/${eventId}/registrations`),
   eventTickets: (eventId) => api.get(`/organizer/events/${eventId}/tickets`),
+  exportRegistrationsCsv: (eventId) =>
+    api.get(`/organizer/events/${eventId}/registrations/export`, { responseType: 'blob' }),
 };
 
 export const adminApi = {
@@ -140,3 +184,10 @@ export const adminApi = {
   check: () => api.get('/auth/admin-check'),
   payments: (params) => api.get('/admin/payments', { params }),
 };
+
+export const fetchEvents = async (filters = {}) => {
+  const response = await eventsApi.list(filters);
+  return response.data;
+};
+
+export default api;

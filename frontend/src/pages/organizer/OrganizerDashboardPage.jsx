@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertCircle,
+  Download,
   Camera,
   CameraOff,
   BarChart3,
@@ -680,6 +681,28 @@ function EventRegistrationsPanel({ events, title }) {
         </select>
       </div>
       {loadError && <div className="db-notice warn">{loadError}</div>}
+      <div>
+        <button
+          type="button"
+          className="db-btn db-btn-outline db-btn-sm"
+          onClick={async () => {
+            try {
+              const res = await organizerApi.exportRegistrationsCsv(Number(effectiveEventId))
+              const blob = new Blob([res.data], { type: 'text/csv' })
+              const url = URL.createObjectURL(blob)
+              const a = document.createElement('a')
+              a.href = url
+              a.download = `registrations-event-${effectiveEventId}.csv`
+              document.body.appendChild(a)
+              a.click()
+              a.remove()
+              URL.revokeObjectURL(url)
+            } catch { /* surfaced by load error state on next load */ }
+          }}
+        >
+          <Download size={14} /> Export CSV
+        </button>
+      </div>
       {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : rows.length === 0 ? (
         <Empty icon={Folder} title={title || 'No registrations'} text="Registrations for this event will appear here." />
       ) : (

@@ -433,6 +433,43 @@ def _issue_tickets_for_registration(
     return tickets
 
 
+def _notify_booking(
+    db: Session, registration: Registration, *, confirmed: bool
+) -> None:
+    """In-app notification on booking confirmation/cancellation.
+
+    Called only on genuine status transitions (never on idempotent
+    replays), so each transition notifies exactly once.
+    """
+    from app.services.user_features_service import create_notification
+
+    event = db.get(Event, registration.event_id)
+    event_title = event.title if event else "your event"
+    if confirmed:
+        create_notification(
+            db,
+            user_id=registration.user_id,
+            type="booking_confirmed",
+            title="Booking confirmed",
+            message=(
+                f"Your booking for {event_title} is confirmed. "
+                f"Reference: {registration.registration_number}."
+            ),
+        )
+    else:
+        create_notification(
+            db,
+            user_id=registration.user_id,
+            type="booking_cancelled",
+            title="Booking cancelled",
+            message=(
+                f"Your booking for {event_title} "
+                f"({registration.registration_number}) was cancelled "
+                "and any reserved seats were released."
+            ),
+        )
+
+
 def register_for_event(db: Session, *, event_id: int, user: User, data) -> Registration:
     now = _utcnow()
     # Lock event row when supported (Postgres). SQLite ignores FOR UPDATE.
@@ -521,6 +558,7 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
 
     if status == RegistrationStatus.CONFIRMED.value:
         _issue_tickets_for_registration(db, registration)
+        _notify_booking(db, registration, confirmed=True)
 
     db.commit()
     db.refresh(registration)
@@ -557,6 +595,7 @@ def _confirm_pending_registration(db: Session, reg: Registration) -> Registratio
     reg.status = RegistrationStatus.CONFIRMED.value
     reg.expires_at = None
     _issue_tickets_for_registration(db, reg)
+    _notify_booking(db, reg, confirmed=True)
     db.commit()
     db.refresh(reg)
     return reg
@@ -690,6 +729,7 @@ def cancel_registration(
     event.available_seats = min(event.capacity, event.available_seats + reg.quantity)
     for ticket in reg.tickets:
         ticket.status = TicketStatus.VOID.value
+    _notify_booking(db, reg, confirmed=False)
     db.flush()
     promote_waitlist(db, event_id=event.id)
     db.commit()

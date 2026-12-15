@@ -18,9 +18,11 @@ from app.core.rate_limit import rate_limit
 from app.models.user import User, UserRole
 from app.schemas.auth import (
     AdminUserUpdate,
+    ForgotPasswordRequest,
     PasswordChange,
     ProfileUpdate,
     RefreshTokenRequest,
+    ResetPasswordRequest,
     TokenResponse,
     UserLogin,
     UserRegister,
@@ -36,6 +38,8 @@ from app.services.auth_service import (
     issue_token_pair,
     list_users_admin,
     register_user,
+    request_password_reset,
+    reset_password_with_token,
     update_profile,
 )
 
@@ -177,3 +181,46 @@ def update_user(
     user: AdminUser,
 ):
     return admin_update_user(db, actor=user, target_id=user_id, data=data)
+
+
+@router.post(
+    "/forgot-password",
+    summary="Request a password reset (generic response)",
+    description=(
+        "Always returns the same generic message whether or not the "
+        "account exists, preventing account enumeration. Reset tokens "
+        "are single-use (bound to the current password hash) and expire "
+        "after 15 minutes. Email delivery requires a configured mail "
+        "provider; none is configured in this deployment, so no email "
+        "is sent and no token is exposed in the response."
+    ),
+    responses=merge(VALIDATION, RATE_LIMITED),
+    dependencies=[Depends(rate_limit)],
+)
+def forgot_password(data: ForgotPasswordRequest, db: DatabaseSession):
+    user = request_password_reset(db, data.email)
+    if user is not None:
+        # No mail provider configured: never simulate delivery, never
+        # expose the token. Logged server-side without PII/token.
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Password reset requested but no email provider is configured"
+        )
+    return {
+        "message": (
+            "If an account with that email exists, a password reset "
+            "link will be sent when email delivery is configured."
+        )
+    }
+
+
+@router.post(
+    "/reset-password",
+    summary="Reset password with a single-use token",
+    responses=merge(VALIDATION, RATE_LIMITED),
+    dependencies=[Depends(rate_limit)],
+)
+def reset_password(data: ResetPasswordRequest, db: DatabaseSession):
+    reset_password_with_token(db, data.token, data.new_password)
+    return {"message": "Password has been reset. Please sign in."}

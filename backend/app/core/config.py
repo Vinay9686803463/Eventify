@@ -130,6 +130,11 @@ class Settings(BaseSettings):
     def cors_origins(self) -> list[str]:
         """Return the explicit list of allowed browser origins."""
         origins = {self.frontend_url}
+        # Local development is commonly reached via either loopback name;
+        # alias them only for the default local-dev origin (never in prod,
+        # where FRONTEND_URL is the deployed https origin).
+        if self.frontend_url == "http://localhost:5173":
+            origins.add("http://127.0.0.1:5173")
 
         for origin in self.cors_origins_raw.split(","):
             origin = origin.strip().rstrip("/")

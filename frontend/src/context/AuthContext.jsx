@@ -32,7 +32,7 @@ function readInitialAuth() {
     if (!stored) return { token: null, user: null }
     const decoded = decodeToken(stored)
     if (!decoded) {
-      localStorage.removeItem('token')
+      localStorage.removeItem('token'); localStorage.removeItem('refresh_token')
       return { token: null, user: null }
     }
     return { token: stored, user: decoded }
@@ -79,6 +79,7 @@ export const AuthProvider = ({ children }) => {
       throw new Error('Login response missing access token')
     }
     localStorage.setItem('token', accessToken)
+    if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
     setToken(accessToken)
     const decoded = decodeToken(accessToken)
     const nextUser = decoded || { email: credentials.email, role: 'attendee' }
@@ -97,7 +98,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = useCallback(() => {
     try {
-      localStorage.removeItem('token')
+      localStorage.removeItem('token'); localStorage.removeItem('refresh_token')
     } catch {
       // ignore storage errors
     }
@@ -115,10 +116,11 @@ export const AuthProvider = ({ children }) => {
 
   const refreshToken = useCallback(async () => {
     try {
-      const res = await authApi.refresh({ refresh_token: token })
+      const res = await authApi.refresh({ refresh_token: token || localStorage.getItem('refresh_token') })
       const data = res?.data || {}
       if (data.access_token) {
         localStorage.setItem('token', data.access_token)
+        if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
         setToken(data.access_token)
         const decoded = decodeToken(data.access_token)
         if (decoded) setUser(decoded)

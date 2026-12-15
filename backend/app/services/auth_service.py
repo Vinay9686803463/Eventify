@@ -215,3 +215,101 @@ def admin_update_user(db: Session, *, actor: User, target_id: int, data) -> User
     db.commit()
     db.refresh(target)
     return target
+
+
+def _password_fingerprint(password_hash: str) -> str:
+    """Fingerprint binding a reset token to the current password hash.
+
+    Changing the password invalidates every outstanding reset token,
+    which gives stateless reset tokens effective single-use semantics.
+    """
+    import hashlib
+    import hmac as _hmac
+
+    digest = _hmac.new(
+        settings.eventify_jwt_secret.encode("utf-8"),
+        f"password-reset:{password_hash}".encode(),
+        hashlib.sha256,
+    )
+    return digest.hexdigest()[:32]
+
+
+def create_password_reset_token(user: User, *, expires_minutes: int = 15) -> str:
+    """Create a short-lived, purpose-bound password-reset JWT."""
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    import jwt as _jwt
+
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(user.id),
+        "iat": now,
+        "nbf": now,
+        "exp": now + timedelta(minutes=expires_minutes),
+        "type": "password_reset",
+        "jti": uuid4().hex,
+        "pwf": _password_fingerprint(user.password_hash),
+    }
+    return _jwt.encode(
+        payload,
+        settings.eventify_jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
+def reset_password_with_token(db: Session, token: str, new_password: str) -> User:
+    """Reset a password from a reset token; rejects reused/expired tokens."""
+    import hmac as _hmac
+
+    import jwt as _jwt
+    from fastapi import HTTPException, status
+
+    from app.core.security import decode_token
+
+    try:
+        payload = decode_token(token, expected_type="password_reset")
+    except _jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired password reset token",
+        ) from exc
+
+    try:
+        user_id = int(str(payload["sub"]))
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired password reset token",
+        ) from exc
+
+    user = get_user_by_id(db, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired password reset token",
+        )
+    expected = _password_fingerprint(user.password_hash)
+    if not _hmac.compare_digest(str(payload.get("pwf", "")), expected):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired password reset token",
+        )
+    user.password_hash = hash_password(new_password)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def request_password_reset(db: Session, email: str) -> User | None:
+    """Look up a resettable account. Delivery is provider-dependent.
+
+    Callers must respond generically regardless of whether the account
+    exists (prevents account enumeration). No email provider is
+    configured in this deployment, so no message is sent; the token
+    creation path is exercised by tests via create_password_reset_token.
+    """
+    user = get_user_by_email(db, email)
+    if user is None or not user.is_active:
+        return None
+    return user

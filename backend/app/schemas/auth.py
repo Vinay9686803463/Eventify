@@ -121,3 +121,21 @@ class AdminUserUpdate(BaseModel):
         if len(value) < 2:
             raise ValueError("Full name must contain at least 2 characters")
         return value
+
+
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: EmailStr) -> str:
+        return normalize_email(str(value))
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=10, max_length=4096)
+    new_password: str = Field(min_length=8, max_length=128)

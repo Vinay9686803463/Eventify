@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { CheckCircle, Download, Ticket, Calendar, MapPin, ArrowRight, AlertCircle } from 'lucide-react'
+import { CheckCircle, Download, Ticket, Calendar, MapPin, ArrowRight, AlertCircle, Receipt } from 'lucide-react'
 import { registrationsApi, ticketsApi } from '../../api/client'
 import EmptyState from '../../components/ui/EmptyState'
 import { formatDateRange, getEventLocation } from '../../utils/eventUtils'
@@ -37,6 +37,23 @@ export default function BookingConfirmationPage() {
     load()
     return () => { mounted = false }
   }, [registrationId])
+
+  const downloadReceipt = async () => {
+    try {
+      const res = await registrationsApi.receipt(registration.id)
+      const blob = new Blob([res.data], { type: 'text/plain' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `booking-${registration.registration_number || registration.id}.txt`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setDownloadError('Receipt download failed. Please try again.')
+    }
+  }
 
   const downloadTicket = async (ticketId) => {
     setDownloadingId(ticketId)
@@ -167,6 +184,7 @@ export default function BookingConfirmationPage() {
         )}
 
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', marginTop: 28 }}>
+          <button type="button" className="btn btn-outline" onClick={downloadReceipt}><Receipt size={16} /> Download Receipt</button>
           <Link to="/attendee" className="btn btn-primary">View My Tickets <ArrowRight size={16} /></Link>
           <Link to="/explore" className="btn btn-outline">Return to Events</Link>
         </div>

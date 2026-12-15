@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Navbar from './components/layout/Navbar'
@@ -10,10 +11,14 @@ import CheckoutPage from './pages/public/CheckoutPage'
 import BookingConfirmationPage from './pages/public/BookingConfirmationPage'
 import LoginPage from './pages/auth/LoginPage'
 import RegisterPage from './pages/auth/RegisterPage'
-import AttendeeDashboard from './pages/attendee/DashboardPage'
-import ProfilePage from './pages/attendee/ProfilePage'
-import OrganizerDashboard from './pages/organizer/OrganizerDashboardPage'
-import AdminDashboard from './pages/admin/AdminDashboardPage'
+import ForgotPasswordPage from './pages/auth/ForgotPasswordPage'
+import ResetPasswordPage from './pages/auth/ResetPasswordPage'
+
+// Route-level code splitting: dashboards (incl. Recharts) load on demand.
+const AttendeeDashboard = lazy(() => import('./pages/attendee/DashboardPage'))
+const ProfilePage = lazy(() => import('./pages/attendee/ProfilePage'))
+const OrganizerDashboard = lazy(() => import('./pages/organizer/OrganizerDashboardPage'))
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboardPage'))
 
 function PageLoader() {
   return (
@@ -42,6 +47,10 @@ function PublicOnlyRoute({ children }) {
   return children
 }
 
+function Lazy({ children }) {
+  return <Suspense fallback={<PageLoader />}>{children}</Suspense>
+}
+
 function SiteLayout({ children }) {
   return (
     <div className="app-shell">
@@ -64,11 +73,13 @@ export default function App() {
 
         <Route path="/login" element={<PublicOnlyRoute><SiteLayout><LoginPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/register" element={<PublicOnlyRoute><SiteLayout><RegisterPage /></SiteLayout></PublicOnlyRoute>} />
+        <Route path="/forgot-password" element={<PublicOnlyRoute><SiteLayout><ForgotPasswordPage /></SiteLayout></PublicOnlyRoute>} />
+        <Route path="/reset-password" element={<PublicOnlyRoute><SiteLayout><ResetPasswordPage /></SiteLayout></PublicOnlyRoute>} />
 
-        <Route path="/attendee" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><AttendeeDashboard /></ProtectedRoute>} />
-        <Route path="/attendee/profile" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><ProfilePage /></ProtectedRoute>} />
-        <Route path="/organizer" element={<ProtectedRoute roles={['organizer', 'admin']}><OrganizerDashboard /></ProtectedRoute>} />
-        <Route path="/admin" element={<ProtectedRoute roles={['admin']}><AdminDashboard /></ProtectedRoute>} />
+        <Route path="/attendee" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><Lazy><AttendeeDashboard /></Lazy></ProtectedRoute>} />
+        <Route path="/attendee/profile" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><Lazy><ProfilePage /></Lazy></ProtectedRoute>} />
+        <Route path="/organizer" element={<ProtectedRoute roles={['organizer', 'admin']}><Lazy><OrganizerDashboard /></Lazy></ProtectedRoute>} />
+        <Route path="/admin" element={<ProtectedRoute roles={['admin']}><Lazy><AdminDashboard /></Lazy></ProtectedRoute>} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

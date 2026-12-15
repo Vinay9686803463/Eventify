@@ -504,6 +504,37 @@ def cancel_event(db: Session, *, event_id: int, user: User) -> Event:
         raise conflict("Completed events cannot be cancelled")
 
     event.status = EventStatus.CANCELLED.value
+
+    from app.models.registration import Registration as _Registration
+    from app.models.registration import (
+        RegistrationStatus as _RegistrationStatus,
+    )
+    from app.services.user_features_service import create_notification
+
+    attendee_ids = list(
+        db.scalars(
+            select(_Registration.user_id).where(
+                _Registration.event_id == event.id,
+                _Registration.status.in_(
+                    [
+                        _RegistrationStatus.PENDING.value,
+                        _RegistrationStatus.CONFIRMED.value,
+                    ]
+                ),
+            )
+        ).all()
+    )
+    for attendee_id in set(attendee_ids):
+        create_notification(
+            db,
+            user_id=attendee_id,
+            type="event_cancelled",
+            title="Event cancelled",
+            message=(
+                f'The event "{event.title}" you booked has been '
+                "cancelled by the organizer."
+            ),
+        )
     commit(db, conflict_message="Could not cancel the event")
 
     return _reload(db, event.id)

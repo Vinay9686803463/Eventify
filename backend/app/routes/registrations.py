@@ -1,7 +1,9 @@
 from fastapi import APIRouter
+from fastapi.responses import PlainTextResponse
 
 from app.core.api_responses import CONFLICT, FORBIDDEN, NOT_FOUND, merge
 from app.core.dependencies import CurrentUser, DatabaseSession
+from app.models.event import Event
 from app.schemas.registration import (
     DemoPaymentRequest,
     RegistrationWithTicketsResponse,
@@ -61,4 +63,48 @@ def demo_payment_endpoint(
         registration_id=registration_id,
         actor=user,
         outcome=data.outcome,
+    )
+
+
+@router.get(
+    "/{registration_id}/receipt",
+    summary="Download demo booking receipt (text)",
+    description=(
+        "Clearly labeled simulated-payment receipt. No real payment "
+        "credentials are stored or shown. Owner/admin/event organizer "
+        "access follows the same rules as registration details."
+    ),
+)
+def booking_receipt(registration_id: int, db: DatabaseSession, user: CurrentUser):
+    reg = get_registration(db, registration_id=registration_id, actor=user)
+    event = db.get(Event, reg.event_id)
+    lines = [
+        "EVENTIFY - DEMO BOOKING RECEIPT (SIMULATED PAYMENT)",
+        "=" * 52,
+        f"Booking reference : {reg.registration_number}",
+        f"Event             : {event.title if event else 'Event'}",
+        f"Starts            : {event.start_datetime.isoformat() if event else 'TBA'}",
+        f"Ends              : {event.end_datetime.isoformat() if event else 'TBA'}",
+        f"Tickets           : {reg.quantity}",
+        f"Total amount      : {reg.total_amount} {event.currency if event else 'INR'}",
+        f"Booking status    : {reg.status}",
+        "Payment           : "
+        + (
+            "Free registration"
+            if float(reg.total_amount) == 0
+            else "Simulated demo payment - no real charge"
+        ),
+        "Registered at     : "
+        + (reg.registered_at.isoformat() if reg.registered_at else "TBA"),
+        "",
+        "Tickets (QR codes) are available in My Tickets.",
+        "This receipt is for demonstration purposes only.",
+    ]
+    return PlainTextResponse(
+        "\n".join(lines) + "\n",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="booking-{reg.registration_number}.txt"'
+            )
+        },
     )

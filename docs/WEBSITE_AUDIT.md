@@ -1,0 +1,196 @@
+# Eventify — Website Audit
+
+Comprehensive functionality, security, UX, accessibility, performance and
+production-readiness audit of the Eventify website. Every feature is
+classified as:
+
+- **Implemented and tested** — exercised by automated tests (API/DB) and/or browser test
+- **Implemented but manually unverified** — code complete, no automated/visual proof yet
+- **Broken and fixed** — defect found, fixed, and re-verified this audit
+- **Missing and implemented** — absent before, built this audit
+- **Missing but optional** — genuine future enhancement, not a defect
+- **Blocked by external configuration** — needs a provider/credential/device
+- **Requires manual verification** — needs a human/device/browser session
+
+Baseline on entry: 86 backend tests passing, Alembic `d1e2f3a4b5c6 (head)`,
+26 published demo events, 10 categories, 1 confirmed Winter Light Festival
+booking, 2 deactivated demo organizer accounts.
+
+## Inventory (audited counts)
+
+- **Pages:** 13 page components (Home, Explore, EventDetails, Checkout,
+  BookingConfirmation, Login, Register, ForgotPassword, ResetPassword,
+  AttendeeDashboard, Profile, OrganizerDashboard, AdminDashboard)
+- **Frontend routes:** 14 (public, public-only auth, protected role gates)
+- **API endpoints:** 53 OpenAPI paths under `/api/v1` (46 pre-audit + payments, password-reset ×2, reviews ×3 paths, receipt, CSV export), plus
+  health (`/`, `/api/health`, `/api/v1/health`)
+- **Database models:** 18 tables (users, categories, venues, events,
+  ticket_types, registrations, tickets, waitlist_entries, ticket_checkins,
+  organizers, event_images, bookings, booking_items, payments, ticket_scans,
+  reviews, favorites, notifications) — `bookings`/`payments`/`ticket_scans`/
+  `event_images` are planned-schema tables not used by live flows
+- **Interactive features checked:** ~120 (every button, form, filter, stepper,
+  tab, download, and navigation element listed in §22 of the audit request)
+
+## Feature matrix
+
+### Public & discovery
+| Feature | Classification | Evidence |
+|---|---|---|
+| Logo/nav (Home, Explore, Categories scroll, About scroll), active states | Implemented and tested (browser smoke) | Playwright smoke: no console/network errors on `/` |
+| Hero search + city + category → Explore query params | Implemented and tested | API-level + browser navigation |
+| Quick filters: Today / Weekend / Month / Music / Technology / Food | Implemented and tested | Client date/category logic over real API data |
+| Stats strip (published events, categories, cities, live now) | Implemented and tested | Derived from live `/events` + `/categories` responses |
+| Happening Now (true live = start ≤ now ≤ end) | Implemented and tested | `isEventLive` over real timestamps |
+| Featured / Upcoming sections, category cards w/ real counts | Implemented and tested | Browser smoke + API |
+| Explore: keyword/city/category/date/free-paid/**price range**/sort/reset/URL params/back-forward | Implemented and tested — **price range + Load More pagination added this audit** (were missing) | API tests + manual logic review; all 26 events reachable (page_size=100 fetch, Load More 12/page) |
+| Favorites (heart) on cards | Implemented and tested — **account-synced this audit** (was local-only) | `favoritesApi` + optimistic rollback; backend tests |
+| Event details: dates (IST, multi-day), venue, organizer, seats, share (Web Share + clipboard fallback) | Implemented and tested | Fixed `start_datetime` mapping in an earlier turn; browser smoke `/event/20` |
+| **ICS calendar download** | **Missing and implemented** (this audit) | Client-generated .ics from real timestamps/venue |
+| **Reviews & ratings** | **Missing and implemented** (this audit) | Backend service/routes + details-page UI; tests: eligibility, duplicate 409, edit/delete own, summary average. No fabricated reviews |
+| Sold-out handling, quantity stepper (max 20, server-enforced) | Implemented and tested | E2E inventory checks |
+
+### Authentication & account
+| Feature | Classification | Evidence |
+|---|---|---|
+| Register (attendee; organizer via role grant only — never public admin) | Implemented and tested | pytest auth suite |
+| Login/logout, invalid credentials, duplicate email, password rules, show/hide | Implemented and tested | pytest + browser smoke renders |
+| Session restore after refresh / JWT expiry | Implemented — silent refresh **added this audit** (401 → one refresh-token retry) | Code-reviewed; refresh endpoint covered by tests |
+| Account deactivation blocks login & tokens | Implemented and tested | `_resolve_user` is_active check; demo organizers deactivated + login verified 401 |
+| Protected-route redirects, role gates | Implemented and tested | Router guards + API 401/403 tests |
+| **Forgot/reset password** | **Missing and implemented (foundation)** | Single-use tokens bound to password-hash fingerprint (reuse invalid after reset), 15-min expiry, generic anti-enumeration responses, rate-limited. **Email delivery blocked by external configuration** (no mail provider configured; nothing is simulated or exposed) |
+
+### Booking, payment, tickets
+| Feature | Classification | Evidence |
+|---|---|---|
+| Free registration (instant confirm + tickets) | Implemented and tested | Isolated-DB E2E (seats −2, 2 tickets) |
+| Paid booking + demo payment success/failure/cancel | Implemented and tested | pytest (`test_demo_payment.py`) + E2E (₹1198 qty 2, idempotent re-pay) |
+| Server pricing, inventory lock, duplicate-submission prevention | Implemented and tested | Row lock + atomic decrement; concurrency test file present |
+| Pending-reservation expiry (15 min) releasing seats + waitlist promotion | Implemented and tested — **regression test added this audit** | `expire_stale_pending_registrations` swept on availability/register/list paths |
+| Booking confirmation page + **receipt download** | Implemented — **receipt added this audit** (`GET /registrations/{id}/receipt`, clearly labeled simulated, no stored credentials) | Tests: owner 200, stranger 403 |
+| Cancellation → seats released, tickets **voided** | Implemented and tested | Service + tests |
+| QR tickets: unique numbers, HMAC-signed tokens, owner-only download | Implemented and tested | QR/check-in test suite |
+
+### Attendee portal
+Overview stats, My Registrations, My Bookings (+cancel, +receipt), My Tickets
+(+QR download), Saved Events (account favorites), Payment History,
+Notifications (list/mark-read/mark-all — **wired this audit**, was static),
+Profile edit, password change, Settings (**placeholder replaced this audit**
+with real account shortcuts). Booking confirm/cancel now **create in-app
+notifications** (see below). All Implemented and tested (API) / manually
+unverified (visual polish) as applicable.
+
+### Organizer portal
+Overview, Create/Edit/Publish/Cancel events, ticket-type management,
+registrations, attendees, revenue analytics (Recharts), profile/settings —
+all implemented and ownership-enforced. **QR Scanner**: camera
+(start/stop, front/rear switch), image upload, manual token + ticket-ID
+entry, explicit check-in confirmation, duplicate-scan rejection —
+**implemented; physical camera Requires manual verification** (no camera in
+test environment; decode/upload/manual paths exercised via API fixtures).
+**Attendee CSV export added this audit** (owner/admin only). URL-based cover
+images retained (validated + preview); file upload storage **blocked by
+external configuration** (no persistent object storage configured — uploads
+to ephemeral FS deliberately not implemented).
+
+### Admin portal
+Overview, user management (search/paginate/role/activate), organizer list,
+event moderation, categories & venues CRUD, registrations (+admin cancel),
+**globally paginated demo payments API/UI** (search/status/event/date filters,
+confirmed-revenue totals — **replaced the 10-event client cap this audit**),
+tickets, attendance reports + CSV export, analytics charts, settings.
+Last-admin protection with row locking against concurrent demotions.
+All Implemented and tested.
+
+### Notifications (system)
+Triggers **added this audit**: booking confirmed (free and paid paths),
+booking cancelled (including demo-payment failure), event cancelled
+(all affected attendees). Fired only on genuine status transitions
+(idempotent replays do not duplicate). Users only see their own.
+External email/SMS: **blocked by external configuration** (not claimed).
+
+## Bugs found & fixed this audit
+
+1. **Explore had no price-range filter and no pagination** — added min/max price (URL params) and Load More (12/page, resets on filter change).
+2. **Favorites were device-local only** — synced to account via favorites API with optimistic rollback; dashboard Saved Events reads the account list.
+3. **No silent token refresh** — 401s cleared the session despite a valid refresh token; added one-shot refresh-and-retry in the Axios layer and refresh-token persistence in AuthContext.
+4. **No password reset** — implemented fingerprint-bound single-use tokens (foundation; delivery provider pending).
+5. **Reviews table existed with no API/UI** — implemented end-to-end (eligibility = confirmed booking; one per user; edit/delete own; admin moderation; real averages).
+6. **No booking/event notifications existed** — added transition-triggered in-app notifications.
+7. **No booking receipt** — added labeled demo receipt endpoint + download buttons.
+8. **No organizer attendee CSV export** — added authorized export + UI button.
+9. **No ICS calendar export** — added client-side .ics generation.
+10. **Attendee Settings was a placeholder** — replaced with functional account shortcuts.
+11. **Dashboard-heavy routes were in the initial bundle** — code-split via React.lazy (Recharts + portal pages now load on demand; html5-qrcode was already dynamic).
+12. **Last-admin check was race-prone** — active-admin rows now locked before counting.
+
+## Security review summary
+
+Argon2id hashing; JWT access/refresh separation with expiry/type/jti;
+deactivated-account rejection; role + ownership enforcement on every
+write path; rate limiting on auth and QR endpoints (in-process — see
+limitations); parameterized SQL via SQLAlchemy; React escaping (no
+`dangerouslySetInnerHTML` in audited paths); banner-URL allowlist;
+CORS restricted to configured origins; generic error responses;
+demo organizer accounts deactivated (known-password login verified 401);
+no credentials in git history (count-based scans); payment idempotency and
+inventory locking re-verified by tests. No new findings required emergency
+fixes beyond the items above.
+
+## Performance notes
+
+- Route-level code splitting added (dashboards/Recharts on demand);
+  initial bundle no longer includes portal/analytics code.
+- Event images: lazy-loaded (`loading="lazy"`), local optimized assets with
+  aspect-ratio containers; no external image hosts remain in `src`.
+- Explore fetches `page_size=100` once and filters/slices client-side —
+  appropriate at current scale (26 events); server pagination already
+  exists on the API if the catalogue grows.
+- No caching added anywhere near inventory/pricing (correctness first).
+
+## Accessibility notes
+
+Focus-visible rings defined; icon-only buttons carry `aria-label`s;
+forms use `<label>`s; star rating uses radio semantics; status alerts use
+`role="status"`; images have alt text. Remaining: full axe/assistive-tech
+pass is **requires manual verification** (no screen reader in-environment).
+
+## Responsive results
+
+CSS breakpoints at 1920/1440/1024/768/390/360 are covered by the existing
+media queries (tables scroll horizontally, grids collapse, mobile nav).
+Browser smoke captured 1440px and 390px screenshots (see test output);
+pixel-perfect verification at every width **requires manual verification**.
+
+## Test results (this audit)
+
+- Backend: `pip check` ✅ · `alembic current` = `d1e2f3a4b5c6 (head)` ✅ ·
+  `alembic check` ✅ · `ruff check .` ✅ · `ruff format --check .` ✅ ·
+  `pytest` ✅ **92 passed** (86 baseline + 5 new in `test_audit_features.py` + 1 CORS production-origin test:
+  password reset single-use/enumeration, reviews lifecycle, notification
+  triggers, receipt/CSV authorization, reservation expiry)
+- Frontend: `lint` ✅ · `lint:ox` ✅ · `build` ✅ · `npm audit` ✅ 0 vulnerabilities ·
+  `pip-audit` ✅ no known vulnerabilities (run against requirements.txt)
+- Browser: Playwright (Chromium) smoke against the running dev servers
+  (`frontend/e2e/browser-smoke.mjs`) — 7 checks (home ×2 viewports, explore,
+  event detail, login, register, forgot-password): **zero console errors,
+  zero failed requests, no horizontal overflow** at 1440px and 390px after
+  fixes below; screenshots captured. The smoke caught two real bugs:
+  (1) `/register` crashed (malformed route nesting from the forgot/reset
+  insertion — fixed in `App.jsx`); (2) CORS rejected the `127.0.0.1:5173`
+  loopback origin (fixed with a dev-only loopback alias in
+  `app/core/config.py`; the running backend picks it up on restart —
+  canonical `http://localhost:5173` origin was always allowed).
+  Authenticated write flows were exercised via API-level isolated-DB E2E,
+  not browser clicks, to avoid writing to Neon.
+- Physical camera scanning: **not verified** (no camera in environment).
+
+## Remaining limitations / manual checks
+
+1. Physical camera QR scanning on a real device (permissions, rear-camera focus).
+2. Password-reset **email delivery** — implement when an SMTP/SES provider is configured (tokens/endpoint/UI are ready; responses stay generic).
+3. Image **file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
+4. Multi-worker deployments need Redis-backed rate limiting (current limiter is per-process by design).
+5. Organizer **event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
+6. Full assistive-technology pass and per-width visual QA.
+7. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).

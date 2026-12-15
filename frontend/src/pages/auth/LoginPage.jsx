@@ -103,6 +103,9 @@ export default function LoginPage() {
           </button>
         </form>
 
+        <p style={{ marginTop: 12, textAlign: 'right' }}>
+          <Link to="/forgot-password" style={{ fontSize: 13, color: 'var(--primary)', fontWeight: 600 }}>Forgot password?</Link>
+        </p>
         <p className="auth-footer">
           Don’t have an account? <Link to="/register">Create one</Link>
         </p>

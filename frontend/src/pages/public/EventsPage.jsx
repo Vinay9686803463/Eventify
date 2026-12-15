@@ -66,9 +66,11 @@ function FiltersForm({ initial, onApply }) {
   const [date, setDate] = useState(initial.date)
   const [type, setType] = useState(initial.type)
   const [sort, setSort] = useState(initial.sort)
+  const [minPrice, setMinPrice] = useState(initial.minPrice || '')
+  const [maxPrice, setMaxPrice] = useState(initial.maxPrice || '')
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); onApply({ q, city, category, date, type, sort }) }}>
+    <form onSubmit={(e) => { e.preventDefault(); onApply({ q, city, category, date, type, sort, minPrice, maxPrice }) }}>
       <div className="filter-group">
         <label className="filter-group-label" htmlFor="q">Search</label>
         <div className="input-with-icon">
@@ -108,6 +110,13 @@ function FiltersForm({ initial, onApply }) {
         </select>
       </div>
       <div className="filter-group">
+        <label className="filter-group-label" htmlFor="min-price">Price range (₹)</label>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input id="min-price" className="input" type="number" min="0" placeholder="Min" value={minPrice} onChange={(e) => setMinPrice(e.target.value)} />
+          <input id="max-price" className="input" type="number" min="0" placeholder="Max" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} aria-label="Maximum price" />
+        </div>
+      </div>
+      <div className="filter-group">
         <label className="filter-group-label" htmlFor="sort">Sort by</label>
         <select id="sort" className="select" value={sort} onChange={(e) => setSort(e.target.value)}>
           <option value="date">Date (soonest)</option>
@@ -127,10 +136,16 @@ export default function ExplorePage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [favorites, setFavorites] = useState({})
+  const PAGE_SIZE = 12
+  const [visibleState, setVisibleState] = useState({ key: '', count: PAGE_SIZE })
   const [categories, setCategories] = useState([])
   const showCategories = searchParams.get('view') === 'categories'
 
   const paramsKey = searchParams.toString()
+  if (visibleState.key !== paramsKey) {
+    setVisibleState({ key: paramsKey, count: PAGE_SIZE })
+  }
+  const visibleCount = visibleState.key === paramsKey ? visibleState.count : PAGE_SIZE
 
   useEffect(() => {
     let mounted = true
@@ -214,6 +229,10 @@ export default function ExplorePage() {
     if (dateV) list = list.filter((e) => matchesDateFilter(e, dateV))
     if (typeV === 'free') list = list.filter((e) => e.is_free || Number(e.min_price) === 0)
     if (typeV === 'paid') list = list.filter((e) => !e.is_free && Number(e.min_price) > 0)
+    const minP = searchParams.get('min_price')
+    const maxP = searchParams.get('max_price')
+    if (minP) list = list.filter((e) => (Number(e.min_price ?? e.ticket_price) || 0) >= Number(minP))
+    if (maxP) list = list.filter((e) => (Number(e.min_price ?? e.ticket_price) || 0) <= Number(maxP))
 
     if (sort === 'date') list.sort((a, b) => getEventStartMs(a) - getEventStartMs(b))
     if (sort === 'price-low') list.sort((a, b) => (Number(a.min_price) || 0) - (Number(b.min_price) || 0))
@@ -229,6 +248,8 @@ export default function ExplorePage() {
     if (form.date) next.set('date', form.date)
     if (form.type) next.set('type', form.type)
     if (form.sort && form.sort !== 'date') next.set('sort', form.sort)
+    if (form.minPrice) next.set('min_price', String(Number(form.minPrice)))
+    if (form.maxPrice) next.set('max_price', String(Number(form.maxPrice)))
     setSearchParams(next)
   }
 
@@ -244,7 +265,7 @@ export default function ExplorePage() {
     next.delete('view')
     setSearchParams(next)
   }
-  const hasFilters = !!(searchParams.get('q') || searchParams.get('city') || searchParams.get('category') || searchParams.get('date') || searchParams.get('type'))
+  const hasFilters = !!(searchParams.get('q') || searchParams.get('city') || searchParams.get('category') || searchParams.get('date') || searchParams.get('type') || searchParams.get('min_price') || searchParams.get('max_price'))
   const activeCategory = searchParams.get('category') || ''
   const toggleFavorite = async (event) => {
     const id = event?.id
@@ -312,6 +333,8 @@ export default function ExplorePage() {
                 date: searchParams.get('date') || '',
                 type: searchParams.get('type') || '',
                 sort: searchParams.get('sort') || 'date',
+                minPrice: searchParams.get('min_price') || '',
+                maxPrice: searchParams.get('max_price') || '',
               }}
               onApply={applyFilters}
             />
@@ -338,11 +361,20 @@ export default function ExplorePage() {
                 action={hasFilters ? <button type="button" className="btn btn-primary" onClick={clearFilters}>Clear filters</button> : <Link to="/register" className="btn btn-primary">Create an account</Link>}
               />
             ) : (
-              <div className="events-grid">
-                {filtered.map((event) => (
-                  <EventCard key={event.id} event={event} isFavorite={!!favorites[event.id]} onToggleFavorite={toggleFavorite} />
-                ))}
-              </div>
+              <>
+                <div className="events-grid">
+                  {filtered.slice(0, visibleCount).map((event) => (
+                    <EventCard key={event.id} event={event} isFavorite={!!favorites[event.id]} onToggleFavorite={toggleFavorite} />
+                  ))}
+                </div>
+                {filtered.length > visibleCount && (
+                  <div style={{ textAlign: 'center', marginTop: 28 }}>
+                    <button type="button" className="btn btn-outline" onClick={() => setVisibleState((s) => ({ key: paramsKey, count: s.count + PAGE_SIZE }))}>
+                      Load more events ({filtered.length - visibleCount} remaining)
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>

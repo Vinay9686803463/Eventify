@@ -155,6 +155,23 @@ export default function AttendeeDashboard() {
     }
   }
 
+  const downloadReceipt = async (registration) => {
+    try {
+      const res = await registrationsApi.receipt(registration.id)
+      const blob = new Blob([res.data], { type: 'text/plain' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `booking-${registration.registration_number || registration.id}.txt`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setDownloadError('Receipt download failed. Please try again.')
+    }
+  }
+
   const renderCancelAction = (r) => {
     if (r.status === 'cancelled' || r.status === 'expired') {
       return <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>—</span>
@@ -169,7 +186,10 @@ export default function AttendeeDashboard() {
       )
     }
     return (
-      <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setConfirmingCancelId(r.id)}>Cancel booking</button>
+      <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+        <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => downloadReceipt(r)}>Receipt</button>
+        <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setConfirmingCancelId(r.id)}>Cancel booking</button>
+      </span>
     )
   }
 
