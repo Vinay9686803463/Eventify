@@ -27,12 +27,15 @@ from app.schemas.auth import (
     UserLogin,
     UserRegister,
     UserResponse,
+    VerifyEmailConfirm,
 )
 from app.schemas.pagination import Page, PaginationParams
 from app.services.auth_service import (
     admin_update_user,
     authenticate_user,
     change_password,
+    confirm_email_verification,
+    create_email_verification_token,
     get_user_by_email,
     get_user_from_refresh_token,
     issue_token_pair,
@@ -59,7 +62,16 @@ def register(data: UserRegister, db: DatabaseSession):
             status_code=status.HTTP_409_CONFLICT, detail="Email already registered"
         )
     try:
-        return register_user(db, data)
+        user = register_user(db, data)
+        try:
+            from app.services import email_service
+
+            email_service.send_welcome_email(user=user)
+            token = create_email_verification_token(user)
+            email_service.send_email_verification_email(user=user, token=token)
+        except Exception:
+            pass  # welcome/verification emails are best-effort; registration stands
+        return user
     except IntegrityError as exc:
         db.rollback()
         if get_user_by_email(db, data.email):
@@ -190,9 +202,9 @@ def update_user(
         "Always returns the same generic message whether or not the "
         "account exists, preventing account enumeration. Reset tokens "
         "are single-use (bound to the current password hash) and expire "
-        "after 15 minutes. Email delivery requires a configured mail "
-        "provider; none is configured in this deployment, so no email "
-        "is sent and no token is exposed in the response."
+        "after 15 minutes. Delivery uses the configured SMTP provider; "
+        "when none is configured nothing is sent and no token is "
+        "exposed in the response."
     ),
     responses=merge(VALIDATION, RATE_LIMITED),
     dependencies=[Depends(rate_limit)],
@@ -200,13 +212,13 @@ def update_user(
 def forgot_password(data: ForgotPasswordRequest, db: DatabaseSession):
     user = request_password_reset(db, data.email)
     if user is not None:
-        # No mail provider configured: never simulate delivery, never
-        # expose the token. Logged server-side without PII/token.
-        import logging
+        from app.services import email_service
+        from app.services.auth_service import create_password_reset_token
 
-        logging.getLogger(__name__).warning(
-            "Password reset requested but no email provider is configured"
-        )
+        token = create_password_reset_token(user)
+        # Best-effort delivery; _deliver logs a warning (no PII/token)
+        # when no provider is configured or SMTP fails.
+        email_service.send_password_reset_email(user=user, token=token)
     return {
         "message": (
             "If an account with that email exists, a password reset "
@@ -224,3 +236,33 @@ def forgot_password(data: ForgotPasswordRequest, db: DatabaseSession):
 def reset_password(data: ResetPasswordRequest, db: DatabaseSession):
     reset_password_with_token(db, data.token, data.new_password)
     return {"message": "Password has been reset. Please sign in."}
+
+
+@router.post(
+    "/verify-email/request",
+    summary="Request a verification email (resend)",
+    responses=merge(UNAUTHORIZED, FORBIDDEN, RATE_LIMITED),
+    dependencies=[Depends(rate_limit)],
+)
+def request_verification_email(db: DatabaseSession, user: CurrentUser):
+    if not user.email_verified:
+        from app.services import email_service
+
+        token = create_email_verification_token(user)
+        email_service.send_email_verification_email(user=user, token=token)
+    message = (
+        "If verification is required, a verification email will "
+        "arrive when email delivery is configured."
+    )
+    return {"message": message}
+
+
+@router.post(
+    "/verify-email/confirm",
+    response_model=UserResponse,
+    summary="Confirm email verification with a token",
+    responses=merge(VALIDATION, RATE_LIMITED),
+    dependencies=[Depends(rate_limit)],
+)
+def confirm_verification(data: VerifyEmailConfirm, db: DatabaseSession):
+    return confirm_email_verification(db, data.token)

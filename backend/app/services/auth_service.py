@@ -328,3 +328,67 @@ def request_password_reset(db: Session, email: str) -> User | None:
     if user is None or not user.is_active:
         return None
     return user
+
+
+def create_email_verification_token(user: User, *, expires_hours: int = 24) -> str:
+    """Create a purpose-bound email-verification JWT (fingerprint-bound)."""
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    import jwt as _jwt
+
+    now = datetime.now(UTC)
+    payload = {
+        "sub": str(user.id),
+        "iat": now,
+        "nbf": now,
+        "exp": now + timedelta(hours=expires_hours),
+        "type": "email_verify",
+        "jti": uuid4().hex,
+        "pwf": _password_fingerprint(user.password_hash),
+    }
+    return _jwt.encode(
+        payload,
+        settings.eventify_jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
+def confirm_email_verification(db: Session, token: str) -> User:
+    """Mark the token owner's email verified. Idempotent once verified."""
+    import hmac as _hmac
+
+    import jwt as _jwt
+    from fastapi import HTTPException, status
+
+    from app.core.security import decode_token
+
+    try:
+        payload = decode_token(token, expected_type="email_verify")
+        user_id = int(str(payload["sub"]))
+    except (_jwt.InvalidTokenError, KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification link",
+        ) from exc
+
+    user = get_user_by_id(db, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification link",
+        )
+    if not user.email_verified:
+        expected = _password_fingerprint(user.password_hash)
+        if not _hmac.compare_digest(str(payload.get("pwf", "")), expected):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification link",
+            )
+        from datetime import UTC, datetime
+
+        user.email_verified = True
+        user.email_verified_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(user)
+    return user

@@ -110,6 +110,7 @@ DATABASE_URL=postgresql://user:password@host.neon.tech/dbname?sslmode=require
 EVENTIFY_JWT_SECRET=<generate-a-long-random-secret-at-least-32-chars>
 FRONTEND_URL=http://localhost:5173
 EVENTIFY_QR_SECRET=<optional-separate-qr-signing-secret>
+EMAIL_PROVIDER=none            # set to smtp + SMTP_* to enable real email (see Email setup)
 ```
 
 Frontend — copy `frontend/.env.example` to `frontend/.env.local`:
@@ -159,6 +160,32 @@ Backend tests run against an isolated in-memory SQLite database (`backend/tests/
 - HMAC-signed QR tokens with a signing key derived separately from the JWT secret; signed-token tampering rejected
 - Generic error responses (no stack traces/secrets to clients); secrets only via environment variables
 
+### Email setup (password reset, verification, booking emails)
+
+Eventify sends transactional email over **SMTP** (any relay works — Amazon SES SMTP, SendGrid, Mailgun, or a local stub like Mailpit). No extra dependency is used (Python stdlib `smtplib`).
+
+1. Copy `backend/.env.example` values into your backend environment and set:
+
+   ```env
+   EMAIL_PROVIDER=smtp
+   SMTP_HOST=smtp.example.com
+   SMTP_PORT=587
+   SMTP_USERNAME=<relay username>
+   SMTP_PASSWORD=<relay password>
+   SMTP_USE_TLS=true
+   SMTP_FROM_EMAIL=no-reply@example.com
+   SMTP_FROM_NAME=Eventify
+   FRONTEND_URL=https://your-frontend-origin
+   ```
+
+2. Restart the backend. Password-reset links use `{FRONTEND_URL}/reset-password?token=…` (15-minute, single-use, fingerprint-bound tokens), verification links use `{FRONTEND_URL}/verify-email?token=…` (24-hour), and booking confirmations/cancellations email the account holder.
+3. Verify with the **Forgot password** page on a test account, then check the inbox/spam folder.
+4. **Without configuration** (`EMAIL_PROVIDER=none`, the default), every send is a logged no-op: responses stay generic (no account enumeration), tokens are never exposed, and booking/payment flows are unaffected.
+
+Email verification is **optional**: unverified users can use everything except verified-only conveniences; existing accounts are never locked out.
+
+> Migration note: email verification persists `users.email_verified(_at)` via migration `f1a2b3c4d5e6`. Apply it (`alembic upgrade head`) **before** running backend code that expects those columns on an older database. It is additive and safe for existing rows.
+
 ## Deployment
 
 - **Frontend (Vercel):** import the repo, set root directory to `frontend`, set `VITE_API_BASE_URL` to the deployed backend `/api/v1` URL. `frontend/vercel.json` provides SPA rewrites.
@@ -177,6 +204,7 @@ Screenshots captured during authenticated browser testing live in [`docs/screens
 - Organizer event cover images are URL-based (validated `http(s)://` or root-relative `/…` paths served from `frontend/public/images/`); persistent object storage uploads are not implemented — do not rely on ephemeral host filesystems for uploads.
 - The `bookings`/`payments` tables are schema-only (planned platform tables); the registration flow above is the live system.
 - Notifications are created by domain flows only; there is no admin broadcast composer yet.
+- Email delivery requires SMTP configuration (below); without it, reset/verification/booking emails are logged no-ops and API responses stay generic.
 
 ## License
 

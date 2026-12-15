@@ -40,5 +40,26 @@ await check('event-detail', '/event/20', { width: 1440, height: 900 });
 await check('login', '/login', { width: 390, height: 844 });
 await check('register', '/register', { width: 390, height: 844 });
 await check('forgot', '/forgot-password', { width: 390, height: 844 });
+
+// Unknown route must render the 404 page (not a blank screen or redirect loop).
+{
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e).slice(0, 160)));
+  await page.goto(`${base}/this-route-does-not-exist`, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(2000);
+  const body = ((await page.textContent('body').catch(() => '')) || '').toLowerCase();
+  results.push({
+    name: 'not-found-404',
+    url: '/this-route-does-not-exist',
+    viewport: '390x844',
+    overflowX: false,
+    textStart: body.replace(/\s+/g, ' ').slice(0, 90),
+    errors,
+    failed: [],
+    pass: body.includes('404') && body.includes('page not found'),
+  });
+  await page.close();
+}
 console.log(JSON.stringify(results, null, 1));
 await browser.close();

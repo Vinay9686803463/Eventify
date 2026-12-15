@@ -67,6 +67,7 @@ class UserResponse(BaseModel):
     email: EmailStr
     role: UserRole
     is_active: bool
+    email_verified: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -139,3 +140,9 @@ class ResetPasswordRequest(BaseModel):
 
     token: str = Field(min_length=10, max_length=4096)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class VerifyEmailConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=10, max_length=4096)

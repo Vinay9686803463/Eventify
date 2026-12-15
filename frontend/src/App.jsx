@@ -13,6 +13,8 @@ import LoginPage from './pages/auth/LoginPage'
 import RegisterPage from './pages/auth/RegisterPage'
 import ForgotPasswordPage from './pages/auth/ForgotPasswordPage'
 import ResetPasswordPage from './pages/auth/ResetPasswordPage'
+import VerifyEmailPage from './pages/auth/VerifyEmailPage'
+import NotFoundPage from './pages/public/NotFoundPage'
 
 // Route-level code splitting: dashboards (incl. Recharts) load on demand.
 const AttendeeDashboard = lazy(() => import('./pages/attendee/DashboardPage'))
@@ -75,13 +77,14 @@ export default function App() {
         <Route path="/register" element={<PublicOnlyRoute><SiteLayout><RegisterPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/forgot-password" element={<PublicOnlyRoute><SiteLayout><ForgotPasswordPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/reset-password" element={<PublicOnlyRoute><SiteLayout><ResetPasswordPage /></SiteLayout></PublicOnlyRoute>} />
+        <Route path="/verify-email" element={<SiteLayout><VerifyEmailPage /></SiteLayout>} />
 
         <Route path="/attendee" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><Lazy><AttendeeDashboard /></Lazy></ProtectedRoute>} />
         <Route path="/attendee/profile" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><Lazy><ProfilePage /></Lazy></ProtectedRoute>} />
         <Route path="/organizer" element={<ProtectedRoute roles={['organizer', 'admin']}><Lazy><OrganizerDashboard /></Lazy></ProtectedRoute>} />
         <Route path="/admin" element={<ProtectedRoute roles={['admin']}><Lazy><AdminDashboard /></Lazy></ProtectedRoute>} />
 
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<SiteLayout><NotFoundPage /></SiteLayout>} />
       </Routes>
     </ErrorBoundary>
   )

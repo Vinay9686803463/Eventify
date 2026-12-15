@@ -601,11 +601,34 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
 
     db.commit()
     db.refresh(registration)
+    if status == RegistrationStatus.CONFIRMED.value:
+        _email_booking_outcome(db, registration, confirmed=True)
     return db.scalar(
         select(Registration)
         .options(selectinload(Registration.tickets))
         .where(Registration.id == registration.id)
     )
+
+
+def _email_booking_outcome(
+    db: Session, registration: Registration, *, confirmed: bool
+) -> None:
+    """Best-effort booking email after commit (never breaks the booking)."""
+    try:
+        from app.models.user import User as _User
+        from app.services import email_service
+
+        user = db.get(_User, registration.user_id)
+        event = db.get(Event, registration.event_id)
+        if user is not None and event is not None:
+            email_service.send_booking_email(
+                user=user,
+                registration=registration,
+                event=event,
+                confirmed=confirmed,
+            )
+    except Exception:
+        pass
 
 
 def _load_registration_with_tickets(db: Session, registration_id: int) -> Registration:
@@ -637,6 +660,7 @@ def _confirm_pending_registration(db: Session, reg: Registration) -> Registratio
     _notify_booking(db, reg, confirmed=True)
     db.commit()
     db.refresh(reg)
+    _email_booking_outcome(db, reg, confirmed=True)
     return reg
 
 
@@ -773,6 +797,7 @@ def cancel_registration(
     promote_waitlist(db, event_id=event.id)
     db.commit()
     db.refresh(reg)
+    _email_booking_outcome(db, reg, confirmed=False)
     return reg
 
 

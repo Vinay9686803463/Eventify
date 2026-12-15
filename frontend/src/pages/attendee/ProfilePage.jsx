@@ -27,7 +27,22 @@ export default function ProfilePage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordBusy, setPasswordBusy] = useState(false)
   const [passwordMsg, setPasswordMsg] = useState('')
+  const [verifyBusy, setVerifyBusy] = useState(false)
+  const [verifyMsg, setVerifyMsg] = useState('')
   const [passwordError, setPasswordError] = useState('')
+
+  const resendVerification = async () => {
+    setVerifyBusy(true)
+    setVerifyMsg('')
+    try {
+      await authApi.sendVerificationEmail()
+      setVerifyMsg('If verification is required, a verification email will arrive when email delivery is configured.')
+    } catch {
+      setVerifyMsg('Could not send the verification email right now. Please try again.')
+    } finally {
+      setVerifyBusy(false)
+    }
+  }
 
   const saveProfile = async (e) => {
     e.preventDefault()
@@ -115,6 +130,20 @@ export default function ProfilePage() {
               <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Email</div><div className="db-table-primary">{user?.email || '—'}</div></div>
               <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Role</div><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'attendee'}</span></div></div>
               <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Account status</div><div><span className="db-badge green">Active</span></div></div>
+              <div>
+                <div className="db-table-muted" style={{ marginBottom: 4 }}>Email verification</div>
+                {user?.email_verified ? (
+                  <span className="db-badge green">Verified</span>
+                ) : (
+                  <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="db-badge" style={{ background: '#FFFBEB', color: '#92400E' }}>Not verified</span>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={resendVerification} disabled={verifyBusy}>
+                      {verifyBusy ? 'Sending…' : 'Resend verification email'}
+                    </button>
+                  </span>
+                )}
+                {verifyMsg && <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>{verifyMsg}</p>}
+              </div>
             </div>
           </div>
         </div>

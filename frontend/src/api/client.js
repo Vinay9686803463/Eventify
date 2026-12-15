@@ -88,6 +88,8 @@ export const authApi = {
   changePassword: (data) => api.post('/auth/change-password', data),
   forgotPassword: (email) => api.post('/auth/forgot-password', { email }),
   resetPassword: (token, newPassword) => api.post('/auth/reset-password', { token, new_password: newPassword }),
+  sendVerificationEmail: () => api.post('/auth/verify-email/request'),
+  confirmVerification: (token) => api.post('/auth/verify-email/confirm', { token }),
 };
 
 export const eventsApi = {

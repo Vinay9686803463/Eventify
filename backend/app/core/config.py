@@ -53,6 +53,17 @@ class Settings(BaseSettings):
         alias="REFRESH_TOKEN_EXPIRE_DAYS",
     )
 
+    # Transactional email (SMTP). Provider stays "none" (graceful no-op)
+    # until a real SMTP relay is configured in production.
+    email_provider: str = Field(default="none", alias="EMAIL_PROVIDER")
+    smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
+    smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME")
+    smtp_password: str | None = Field(default=None, alias="SMTP_PASSWORD")
+    smtp_use_tls: bool = Field(default=True, alias="SMTP_USE_TLS")
+    smtp_from_email: str | None = Field(default=None, alias="SMTP_FROM_EMAIL")
+    smtp_from_name: str = Field(default="Eventify", alias="SMTP_FROM_NAME")
+
     qr_signing_secret: str | None = Field(
         default=None,
         alias="EVENTIFY_QR_SECRET",
@@ -125,6 +136,22 @@ class Settings(BaseSettings):
             raise ValueError("FRONTEND_URL cannot be '*' when credentials are enabled")
 
         return value
+
+    @field_validator("email_provider")
+    @classmethod
+    def validate_email_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("none", "smtp"):
+            raise ValueError("EMAIL_PROVIDER must be 'none' or 'smtp'")
+        return normalized
+
+    @property
+    def email_configured(self) -> bool:
+        return (
+            self.email_provider == "smtp"
+            and bool(self.smtp_host)
+            and bool(self.smtp_from_email)
+        )
 
     @property
     def cors_origins(self) -> list[str]:

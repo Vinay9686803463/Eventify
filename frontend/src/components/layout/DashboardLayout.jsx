@@ -178,7 +178,7 @@ export default function DashboardLayout({
           </div>
         </header>
 
-        <div className="db-content">
+        <main className="db-content">
           <div className="db-page-header">
             <div>
               {title && <h1 className="db-page-title">{title}</h1>}
@@ -187,7 +187,7 @@ export default function DashboardLayout({
             {actions && <div className="db-page-actions">{actions}</div>}
           </div>
           {children}
-        </div>
+        </main>
       </div>
     </div>
   )

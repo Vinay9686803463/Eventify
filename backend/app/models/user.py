@@ -49,6 +49,19 @@ class User(Base):
         server_default="true",
     )
 
+    # Optional email verification (additive; existing users default to
+    # unverified and are never locked out). Added by migration
+    # f1a2b3c4d5e6 — apply before running code that selects these columns
+    # against a database that predates it.
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="false",
+    )
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

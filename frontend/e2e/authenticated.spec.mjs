@@ -44,7 +44,20 @@ await page.getByLabel(/^Password$/i).fill(PASS);
 await page.getByLabel(/Confirm password/i).fill(PASS);
 await page.getByRole('button', { name: /create account/i }).click();
 await page.waitForTimeout(2500);
-check('register auto-login shows user menu', await page.getByRole('button', { name: /Browser Attendee|browser\.attendee/i }).first().isVisible().catch(() => false));
+let signedIn = await page.getByRole('button', { name: /Browser Attendee|browser\.attendee/i }).first().isVisible().catch(() => false);
+if (!signedIn) {
+  // Account already exists from a previous run → sign in instead of registering.
+  for (const attemptPass of [PASS, 'NewBrowserPass123']) {
+    await page.goto(`${BASE}/login`);
+    await page.getByLabel(/Email address/i).fill(EMAIL);
+    await page.getByLabel(/^Password$/i).fill(attemptPass);
+    await page.getByRole('button', { name: /sign in/i }).click();
+    await page.waitForTimeout(2500);
+    signedIn = await page.getByRole('button', { name: /Browser Attendee|browser\.attendee/i }).first().isVisible().catch(() => false);
+    if (signedIn) break;
+  }
+}
+check('register auto-login shows user menu', signedIn);
 
 // Logout + wrong login + correct login
 await page.getByRole('button', { name: /Browser Attendee|browser\.attendee/i }).first().click();
@@ -406,6 +419,41 @@ for (const w of widths) {
   check(`responsive ${w}px no horizontal overflow`, !Object.values(overflow).some(Boolean), JSON.stringify(overflow));
   if (w === 390) await p.screenshot({ path: `${SHOTS}mobile-home.png` }).catch(() => {});
   await c.close();
+}
+
+// ============ AUTHENTICATED DASHBOARDS (responsive matrix) ============
+async function dashCheck(w, email, passwords, url, label) {
+  const c = await browser.newContext({ viewport: { width: w, height: 900 } });
+  const p = await c.newPage();
+  for (const pass of passwords) {
+    await p.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
+    await p.waitForTimeout(700);
+    if (!p.url().includes('/login')) break; // already signed in
+    await p.getByLabel(/Email address/i).fill(email);
+    await p.getByLabel(/^Password$/i).fill(pass);
+    await p.getByRole('button', { name: /sign in/i }).click();
+    // Wait for the post-login redirect (or the error) instead of a fixed sleep.
+    await p.waitForURL((u) => !u.href.includes('/login'), { timeout: 8000 }).catch(() => {});
+    if (!p.url().includes('/login')) break;
+  }
+  await p.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
+  await p.waitForTimeout(2500);
+  const authed = !p.url().includes('/login');
+  const overflow = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1).catch(() => null);
+  const text = ((await p.textContent('body').catch(() => '')) || '').replace(/\s+/g, ' ');
+  check(`${label} ${w}px authenticated, no overflow`, authed && !overflow && text.length > 200, `authed=${authed} overflow=${overflow}`);
+  if (w === 390) await p.screenshot({ path: `${SHOTS}${label}-mobile-390.png` }).catch(() => {});
+  await c.close();
+}
+for (const w of [1920, 1440, 1024, 768, 390, 360]) {
+  // The spec changes this account's password earlier in the run; try the
+  // post-change password first to keep login attempts (and rate-limit
+  // windows) small across the 6-width sweep.
+  await dashCheck(w, EMAIL, ['NewBrowserPass123', PASS], '/attendee', 'attendee-dashboard');
+}
+for (const w of [390, 360]) {
+  await dashCheck(w, 'demo.organizer@example.com', ['DemoOrganizer123!'], '/organizer', 'organizer-dashboard');
+  await dashCheck(w, 'admin.test@example.com', ['StrongPass123!'], '/admin', 'admin-dashboard');
 }
 
 const failed = results.filter((r) => !r.pass);

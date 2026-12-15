@@ -493,6 +493,43 @@ def publish_event(db: Session, *, event_id: int, user: User) -> Event:
     return _reload(db, event.id)
 
 
+def _email_event_cancelled(db: Session, event: Event) -> None:
+    """Best-effort cancellation emails sent after commit.
+
+    Must never break the cancellation itself: any failure is swallowed
+    (``email_service`` already logs without exposing addresses/tokens).
+    """
+    try:
+        from app.models.registration import Registration as _Registration
+        from app.models.registration import (
+            RegistrationStatus as _RegistrationStatus,
+        )
+        from app.models.user import User as _User
+        from app.services import email_service
+
+        user_ids = list(
+            db.scalars(
+                select(_Registration.user_id)
+                .where(
+                    _Registration.event_id == event.id,
+                    _Registration.status.in_(
+                        [
+                            _RegistrationStatus.PENDING.value,
+                            _RegistrationStatus.CONFIRMED.value,
+                        ]
+                    ),
+                )
+                .distinct()
+            ).all()
+        )
+        for user_id in user_ids:
+            attendee = db.get(_User, user_id)
+            if attendee is not None:
+                email_service.send_event_cancelled_email(user=attendee, event=event)
+    except Exception:
+        pass
+
+
 def cancel_event(db: Session, *, event_id: int, user: User) -> Event:
     event = get_event_for_management(db, event_id)
     _ensure_can_manage(user, event)
@@ -537,7 +574,9 @@ def cancel_event(db: Session, *, event_id: int, user: User) -> Event:
         )
     commit(db, conflict_message="Could not cancel the event")
 
-    return _reload(db, event.id)
+    cancelled = _reload(db, event.id)
+    _email_event_cancelled(db, cancelled)
+    return cancelled
 
 
 def change_event_status(
@@ -572,6 +611,7 @@ def delete_event(db: Session, *, event_id: int, user: User) -> None:
         # Preserve the public record and notify via cancellation.
         event.status = EventStatus.CANCELLED.value
         commit(db, conflict_message="Could not cancel the event")
+        _email_event_cancelled(db, event)
         return
 
     db.delete(event)
