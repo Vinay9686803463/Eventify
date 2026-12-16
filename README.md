@@ -200,7 +200,7 @@ Screenshots captured during authenticated browser testing live in [`docs/screens
 
 - Payments are **simulated demo payments** only; no payment gateway is integrated and no real charges occur.
 - Seeded events are labeled demo content with fixed 2027 dates for development.
-- Camera QR scanning uses `html5-qrcode`; physical camera verification on real devices is still pending (manual token entry and QR image upload are fully functional fallbacks).
+- Camera QR scanning uses `html5-qrcode`; the scanner has been hardened for lifecycle, permissions, and duplicate-scan handling. Physical camera verification on real devices is still pending (manual token entry and QR image upload are fully functional fallbacks). See `docs/QR_SCANNER_TESTING.md`.
 - Organizer event cover images are URL-based (validated `http(s)://` or root-relative `/…` paths served from `frontend/public/images/`); persistent object storage uploads are not implemented — do not rely on ephemeral host filesystems for uploads.
 - The `bookings`/`payments` tables are schema-only (planned platform tables); the registration flow above is the live system.
 - Notifications are created by domain flows only; there is no admin broadcast composer yet.

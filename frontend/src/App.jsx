@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Link, Routes, Route, Navigate } from 'react-router-dom'
+import { Link, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Navbar from './components/layout/Navbar'
 import Footer from './components/layout/Footer'
@@ -33,8 +33,13 @@ function PageLoader() {
 
 function ProtectedRoute({ children, roles }) {
   const { user, isLoading } = useAuth()
+  const { pathname, search } = useLocation()
   if (isLoading) return <PageLoader />
-  if (!user) return <Navigate to="/login" replace />
+  if (!user) {
+    const from = pathname === '/attendee' && /^\?section=(tickets|bookings)$/.test(search)
+      ? { pathname: pathname + search } : undefined
+    return <Navigate to="/login" state={{ from }} replace />
+  }
   if (roles && !roles.includes(user.role)) return <Navigate to="/unauthorized" replace />
   return children
 }
@@ -99,7 +104,7 @@ export default function App() {
         <Route path="/login" element={<PublicOnlyRoute><SiteLayout><LoginPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/register" element={<PublicOnlyRoute><SiteLayout><RegisterPage /></SiteLayout></PublicOnlyRoute>} />
         <Route path="/forgot-password" element={<PublicOnlyRoute><SiteLayout><ForgotPasswordPage /></SiteLayout></PublicOnlyRoute>} />
-        <Route path="/reset-password" element={<PublicOnlyRoute><SiteLayout><ResetPasswordPage /></SiteLayout></PublicOnlyRoute>} />
+        <Route path="/reset-password" element={<SiteLayout><ResetPasswordPage /></SiteLayout>} />
         <Route path="/verify-email" element={<SiteLayout><VerifyEmailPage /></SiteLayout>} />
 
         <Route path="/attendee" element={<ProtectedRoute roles={['attendee', 'organizer', 'admin']}><Lazy><AttendeeDashboard /></Lazy></ProtectedRoute>} />

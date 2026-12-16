@@ -650,6 +650,8 @@ def _load_registration_with_tickets(db: Session, registration_id: int) -> Regist
 
 def _confirm_pending_registration(db: Session, reg: Registration) -> Registration:
     event = _event_or_404(db, reg.event_id)
+    if event.status == EventStatus.CANCELLED.value:
+        raise AppError("Event is cancelled", status_code=409, code="conflict")
     now = _utcnow()
     if reg.expires_at and _ensure_aware(reg.expires_at) <= now:
         reg.status = RegistrationStatus.EXPIRED.value

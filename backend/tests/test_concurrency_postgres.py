@@ -4,21 +4,27 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier
 
 import psycopg
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
-from app.core.security import hash_password
+from app.core.config import settings
+from app.core.security import hash_password, verify_password
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.category import Category
 from app.models.event import Event, EventStatus
 from app.models.registration import TicketType
+from app.models.ticket import Ticket
 from app.models.user import User, UserRole
+from app.schemas.registration import RegistrationCreate
+from app.services import auth_service, email_service, registration_service
 from main import app
 
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
@@ -224,3 +230,100 @@ def test_concurrent_registrations_do_not_oversell(pg_env):
         assert len(regs) == 5
     finally:
         db.close()
+
+
+def test_only_one_concurrent_reset_can_redeem_the_same_link(pg_env):
+    _, session = pg_env
+    with session() as db:
+        user = User(
+            full_name="Password Reset",
+            email="recover@example.com",
+            password_hash=hash_password("OldPassword123"),
+            role=UserRole.ORGANIZER.value,
+        )
+        db.add(user)
+        db.commit()
+        user_id = user.id
+        token = auth_service.create_password_reset_token(user)
+        refresh = auth_service.issue_token_pair(user)["refresh_token"]
+
+    barrier = Barrier(2, timeout=10)
+
+    def redeem(password):
+        with session() as db:
+            # Both identity maps already have the old password hash.
+            cached = db.get(User, user_id)
+            barrier.wait()
+            try:
+                auth_service.reset_password_with_token(db, token, password)
+            except HTTPException as exc:
+                assert exc.status_code == 400
+                return None
+            assert cached.role == UserRole.ORGANIZER.value
+            return password
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(redeem, ["NewPasswordOne", "NewPasswordTwo"]))
+    assert results.count(None) == 1
+    with session() as db:
+        stored = db.get(User, user_id)
+        assert verify_password(next(filter(None, results)), stored.password_hash)
+        assert auth_service.get_user_from_refresh_token(db, refresh) is None
+
+
+def test_concurrent_demo_payment_and_cancellation_email_once(pg_env, monkeypatch):
+    from tests.test_registrations import _create_published_event, _make_organizer
+
+    _, session = pg_env
+    with session() as db:
+        organizer = _make_organizer(db, "race-organizer@example.com")
+        event = _create_published_event(
+            db, organizer.id, capacity=4, is_free=False, base_price="599.00"
+        )
+        buyer = User(
+            full_name="Payment Race",
+            email="payment@example.com",
+            password_hash=hash_password("TestPayment123"),
+        )
+        db.add(buyer)
+        db.commit()
+        booking = registration_service.register_for_event(
+            db, event_id=event.id, user=buyer, data=RegistrationCreate(quantity=2)
+        )
+        reg_id, event_id, user_id = booking.id, event.id, buyer.id
+
+    messages = []
+    outbox = email_service.DeliveryQueue()
+    monkeypatch.setattr(email_service, "outbox", outbox)
+    monkeypatch.setattr(email_service, "_send_smtp", messages.append)
+    monkeypatch.setattr(settings, "email_provider", "smtp")
+    barrier = Barrier(2, timeout=10)
+
+    def transition(pay):
+        with session() as db:
+            actor = db.get(User, user_id)
+            barrier.wait()
+            if pay:
+                reg = registration_service.pay_demo_registration(
+                    db, registration_id=reg_id, actor=actor, outcome="success"
+                )
+            else:
+                reg = registration_service.cancel_registration(
+                    db, registration_id=reg_id, actor=actor
+                )
+            return reg.status
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(transition, [True, True])) == ["confirmed"] * 2
+            assert list(pool.map(transition, [False, False])) == ["cancelled"] * 2
+    finally:
+        outbox.shutdown()
+    assert [msg["Subject"] for msg in messages] == [
+        "Booking confirmed — Test Event",
+        "Booking cancelled — Test Event",
+    ]
+    with session() as db:
+        assert db.get(Event, event_id).available_seats == 4
+        tickets = db.scalars(select(Ticket).where(Ticket.registration_id == reg_id))
+        assert [ticket.status for ticket in tickets] == ["void", "void"]

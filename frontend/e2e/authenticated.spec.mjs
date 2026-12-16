@@ -6,7 +6,7 @@ const BASE = process.env.E2E_BASE_URL || 'http://localhost:5174';
 const FIXTURE_PATH = process.env.E2E_FIXTURE_PATH || '/tmp/opencode/fixture.json';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-const SHOTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'screenshots') + '/';
+const SHOTS = (process.env.E2E_SHOTS_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'screenshots')) + '/';
 fs.mkdirSync(SHOTS, { recursive: true });
 const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
 

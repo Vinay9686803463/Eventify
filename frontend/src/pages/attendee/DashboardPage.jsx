@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Bell,
   Calendar,
@@ -63,12 +63,19 @@ function Empty({ icon: Icon, title, text, action }) {
 
 export default function AttendeeDashboard() {
   const { user } = useAuth()
-  const [section, setSection] = useState('overview')
+  const [params] = useSearchParams()
+  const target = params.get('section')
+  const [section, setSection] = useState(['tickets', 'bookings'].includes(target) ? target : 'overview')
+  const [now] = useState(Date.now)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [summary, setSummary] = useState(null)
-  const [registrations, setRegistrations] = useState([])
-  const [tickets, setTickets] = useState([])
+  const [recent, setRecent] = useState({ registrations: [], tickets: [] })
+  const [allRegistrations, setRegistrations] = useState([])
+  const [allTickets, setTickets] = useState([])
+  // A slower overview response must not truncate a full list opened by email.
+  const registrations = section === 'overview' ? recent.registrations : allRegistrations
+  const tickets = section === 'overview' ? recent.tickets : allTickets
   const [recommended, setRecommended] = useState([])
   const [eventTitles, setEventTitles] = useState({})
   const [downloadingId, setDownloadingId] = useState(null)
@@ -98,7 +105,7 @@ export default function AttendeeDashboard() {
         setSummary(stats)
 
         const regs = data.recent_registrations || []
-        setRegistrations(regs)
+        setRecent({ registrations: regs, tickets: data.recent_tickets || [] })
         const titles = {}
         for (const r of regs) {
           const ev = r.event || {}
@@ -106,7 +113,6 @@ export default function AttendeeDashboard() {
         }
         setEventTitles((prev) => ({ ...prev, ...titles }))
 
-        setTickets(data.recent_tickets || [])
         setRecommended((data.recommended_events || []).slice(0, 4))
         setNotifications(data.notifications || [])
       } catch {
@@ -170,7 +176,7 @@ export default function AttendeeDashboard() {
   const upcoming = registrations.filter((r) => {
     const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
     const t = d ? new Date(d).getTime() : NaN
-    return Number.isNaN(t) ? true : t >= Date.now()
+    return Number.isNaN(t) ? true : t >= now
   })
 
   const cancelBooking = async (registration) => {
@@ -248,8 +254,8 @@ export default function AttendeeDashboard() {
   const navItems = NAV.map((item) => ({
     ...item,
     active: section === item.key,
-    onClick: item.key === 'explore' ? undefined : () => setSection(item.key),
-    to: item.key === 'explore' ? '/explore' : undefined,
+    onClick: ['explore', 'profile'].includes(item.key) ? undefined : () => setSection(item.key),
+    to: item.key === 'explore' ? '/explore' : item.key === 'profile' ? '/attendee/profile' : undefined,
   }))
 
   const title = NAV.find((n) => n.key === section)?.label || 'Dashboard'
@@ -588,21 +594,6 @@ export default function AttendeeDashboard() {
                 ))}
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {section === 'profile' && (
-        <div className="db-panel" style={{ maxWidth: 760 }}>
-          <div className="db-panel-header">
-            <div><h2 className="db-panel-title">My profile</h2><p className="db-panel-subtitle">Your account information.</p></div>
-          </div>
-          <div className="db-panel-body">
-            <div style={{ display: 'grid', gap: 18 }}>
-              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Full name</div><div className="db-table-primary">{user?.full_name || '—'}</div></div>
-              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Email</div><div className="db-table-primary">{user?.email || '—'}</div></div>
-              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Role</div><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'attendee'}</span></div></div>
-            </div>
           </div>
         </div>
       )}

@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useContext, useState, useEffect, useCallback } from 'react'
-import api, { authApi } from '../api/client'
+import { authApi } from '../api/client'
 
 const AuthContext = createContext(null)
 
@@ -14,7 +14,9 @@ export const useAuth = () => {
 
 function decodeToken(token) {
   try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
+    const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+    const payload = JSON.parse(new TextDecoder().decode(bytes))
     return {
       id: Number(payload.sub) || payload.sub,
       email: payload.email,
@@ -72,7 +74,7 @@ export const AuthProvider = ({ children }) => {
       authApi.refresh({ refresh_token: storedRefresh })
         .then((res) => {
           const data = res?.data || {}
-          if (!data.access_token || cancelled) return
+          if (!data.access_token || cancelled || localStorage.getItem('refresh_token') !== storedRefresh) return
           try {
             localStorage.setItem('token', data.access_token)
             if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
@@ -83,7 +85,7 @@ export const AuthProvider = ({ children }) => {
         })
         .catch(() => { /* refresh failed: remain logged out */ })
         .finally(finish)
-      return
+      return () => { cancelled = true }
     }
 
     finish()
@@ -107,7 +109,7 @@ export const AuthProvider = ({ children }) => {
     return { ...data, user: nextUser }
   }, [])
 
-  const logout = useCallback(() => {
+  const clearSession = useCallback(() => {
     try {
       localStorage.removeItem('token'); localStorage.removeItem('refresh_token')
     } catch {
@@ -121,14 +123,23 @@ export const AuthProvider = ({ children }) => {
     setToken(null)
     setUser(null)
     setIsLoading(false)
+  }, [])
+
+  const logout = useCallback(() => {
     authApi.logout().catch(() => {
       // ignore server logout failure
     })
-  }, [])
+    clearSession()
+  }, [clearSession])
+
+  useEffect(() => {
+    window.addEventListener('eventify:session-expired', clearSession)
+    return () => window.removeEventListener('eventify:session-expired', clearSession)
+  }, [clearSession])
 
   const refreshToken = useCallback(async () => {
     try {
-      const res = await authApi.refresh({ refresh_token: token || localStorage.getItem('refresh_token') })
+      const res = await authApi.refresh({ refresh_token: localStorage.getItem('refresh_token') })
       const data = res?.data || {}
       if (data.access_token) {
         localStorage.setItem('token', data.access_token)
@@ -143,13 +154,14 @@ export const AuthProvider = ({ children }) => {
       logout()
       throw err
     }
-  }, [token, logout])
+  }, [logout])
 
   const refreshUser = useCallback(async () => {
     try {
-      const res = await api.get('/auth/me')
+      if (!localStorage.getItem('token')) return null
+      const res = await authApi.me()
       if (res?.data) {
-        setUser((prev) => ({ ...prev, ...res.data, role: res.data.role || prev?.role || 'attendee' }))
+        setUser((prev) => prev?.id === res.data.id ? { ...prev, ...res.data } : prev)
         return res.data
       }
     } catch {
@@ -159,7 +171,7 @@ export const AuthProvider = ({ children }) => {
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, logout, refreshToken, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, isLoading, login, logout, clearSession, refreshToken, refreshUser }}>
       {children}
     </AuthContext.Provider>
   )

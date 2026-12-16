@@ -20,7 +20,8 @@ const SAFE_METHODS = new Set(['get', 'head', 'options']);
 
 function requestKey(config) {
   const method = (config.method || 'get').toLowerCase();
-  return `${method}|${config.url}|${JSON.stringify(config.params ?? {})}`;
+  const session = localStorage.getItem('token') || '';
+  return `${session}|${method}|${config.url}|${JSON.stringify(config.params ?? {})}`;
 }
 
 function http(config) {
@@ -63,7 +64,7 @@ async function refreshAccessToken() {
       .post(`${baseURL}/auth/refresh`, { refresh_token: refreshToken }, { timeout: 15000 })
       .then((res) => {
         const data = res?.data || {};
-        if (data.access_token) {
+        if (data.access_token && localStorage.getItem('refresh_token') === refreshToken) {
           localStorage.setItem('token', data.access_token);
           if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token);
           return data.access_token;
@@ -101,7 +102,8 @@ api.interceptors.response.use(
         config._retried = true;
         config.headers = config.headers || {};
         config.headers.Authorization = `Bearer ${newToken}`;
-        return http(config);
+        // Calling http() here would return the very request waiting for us.
+        return api.request(config);
       }
     }
     // One bounded retry for safe read-only GETs on transient network/timeout
@@ -113,7 +115,7 @@ api.interceptors.response.use(
     if (isTransient && isSafe && config && !config._netRetried) {
       config._netRetried = true;
       await new Promise((resolve) => setTimeout(resolve, 500));
-      return http(config);
+      return api.request(config);
     }
     if (error?.response?.status === 401) {
       const hadToken = (() => {

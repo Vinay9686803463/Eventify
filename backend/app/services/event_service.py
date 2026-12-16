@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, time
 from decimal import Decimal
 
@@ -6,6 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.category import Category
 from app.models.event import Event, EventStatus, EventType
+from app.models.registration import Registration, RegistrationStatus
 from app.models.user import User, UserRole
 from app.models.venue import Venue
 from app.schemas.event import (
@@ -16,6 +18,7 @@ from app.schemas.event import (
     SortOrder,
 )
 from app.schemas.pagination import Page, PaginationParams
+from app.services import email_service
 from app.services.common import (
     as_aware,
     commit,
@@ -25,6 +28,8 @@ from app.services.common import (
     not_found,
 )
 from app.utils.slug import unique_slug
+
+logger = logging.getLogger(__name__)
 
 _NON_NULLABLE_UPDATE_FIELDS = {
     "title",
@@ -493,45 +498,12 @@ def publish_event(db: Session, *, event_id: int, user: User) -> Event:
     return _reload(db, event.id)
 
 
-def _email_event_cancelled(db: Session, event: Event) -> None:
-    """Best-effort cancellation emails sent after commit.
-
-    Must never break the cancellation itself: any failure is swallowed
-    (``email_service`` already logs without exposing addresses/tokens).
-    """
-    try:
-        from app.models.registration import Registration as _Registration
-        from app.models.registration import (
-            RegistrationStatus as _RegistrationStatus,
-        )
-        from app.models.user import User as _User
-        from app.services import email_service
-
-        user_ids = list(
-            db.scalars(
-                select(_Registration.user_id)
-                .where(
-                    _Registration.event_id == event.id,
-                    _Registration.status.in_(
-                        [
-                            _RegistrationStatus.PENDING.value,
-                            _RegistrationStatus.CONFIRMED.value,
-                        ]
-                    ),
-                )
-                .distinct()
-            ).all()
-        )
-        for user_id in user_ids:
-            attendee = db.get(_User, user_id)
-            if attendee is not None:
-                email_service.send_event_cancelled_email(user=attendee, event=event)
-    except Exception:
-        pass
-
-
 def cancel_event(db: Session, *, event_id: int, user: User) -> Event:
-    event = get_event_for_management(db, event_id)
+    # A concurrent cancellation must observe the committed state before
+    # creating any further notifications.
+    event = db.get(Event, event_id, with_for_update=True, populate_existing=True)
+    if event is None:
+        raise not_found("Event")
     _ensure_can_manage(user, event)
 
     if event.status == EventStatus.CANCELLED.value:
@@ -542,41 +514,36 @@ def cancel_event(db: Session, *, event_id: int, user: User) -> Event:
 
     event.status = EventStatus.CANCELLED.value
 
-    from app.models.registration import Registration as _Registration
-    from app.models.registration import (
-        RegistrationStatus as _RegistrationStatus,
-    )
     from app.services.user_features_service import create_notification
 
-    attendee_ids = list(
-        db.scalars(
-            select(_Registration.user_id).where(
-                _Registration.event_id == event.id,
-                _Registration.status.in_(
-                    [
-                        _RegistrationStatus.PENDING.value,
-                        _RegistrationStatus.CONFIRMED.value,
-                    ]
-                ),
-            )
-        ).all()
-    )
-    for attendee_id in set(attendee_ids):
+    # Snapshot only the fields needed for individual, post-commit messages.
+    attendees = db.execute(
+        select(User.id, User.full_name, User.email)
+        .join(Registration, Registration.user_id == User.id)
+        .where(
+            Registration.event_id == event.id,
+            Registration.status.in_(
+                [RegistrationStatus.PENDING.value, RegistrationStatus.CONFIRMED.value]
+            ),
+        )
+        .distinct()
+    ).all()
+    for attendee in attendees:
         create_notification(
             db,
-            user_id=attendee_id,
+            user_id=attendee.id,
             type="event_cancelled",
             title="Event cancelled",
-            message=(
-                f'The event "{event.title}" you booked has been '
-                "cancelled by the organizer."
-            ),
+            message=(f'The event "{event.title}" you booked has been cancelled.'),
         )
     commit(db, conflict_message="Could not cancel the event")
 
-    cancelled = _reload(db, event.id)
-    _email_event_cancelled(db, cancelled)
-    return cancelled
+    for attendee in attendees:
+        try:
+            email_service.send_event_cancelled_email(user=attendee, event=event)
+        except Exception:
+            logger.warning("Could not prepare event cancellation email")
+    return _reload(db, event.id)
 
 
 def change_event_status(
@@ -588,6 +555,11 @@ def change_event_status(
 ) -> Event:
     event = get_event_for_management(db, event_id)
     _ensure_admin(user)
+
+    if data.status == EventStatus.CANCELLED:
+        if event.status == EventStatus.CANCELLED.value:
+            return event
+        return cancel_event(db, event_id=event_id, user=user)
 
     if data.status == EventStatus.PUBLISHED and as_aware(
         event.end_datetime
@@ -609,9 +581,7 @@ def delete_event(db: Session, *, event_id: int, user: User) -> None:
 
     if event.status == EventStatus.PUBLISHED.value:
         # Preserve the public record and notify via cancellation.
-        event.status = EventStatus.CANCELLED.value
-        commit(db, conflict_message="Could not cancel the event")
-        _email_event_cancelled(db, event)
+        cancel_event(db, event_id=event_id, user=user)
         return
 
     db.delete(event)

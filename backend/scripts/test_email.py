@@ -29,6 +29,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Eventify SMTP diagnostic / test email", allow_abbrev=False
@@ -50,7 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Send ONE real test email (requires --to)",
     )
     parser.add_argument("--to", action="append", help="One approved recipient")
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        parser.error("Unexpected arguments. See --help.")
     if (args.send and len(args.to or []) != 1) or (args.to and not args.send):
         parser.error("Use --send with exactly one --to mailbox.")
 
@@ -60,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         from app.core.config import settings
         from app.services import smtp
         from app.services.email_service import send_test_email
+        from app.utils.email import mailbox
     except ValidationError as exc:
         for error in exc.errors(include_input=False):
             print("Invalid setting:", error["loc"][0])
@@ -67,15 +71,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.send:
         try:
-            recipient = smtp.mailbox(args.to[0])
+            recipient = mailbox(args.to[0])
         except ValueError:
             print("Invalid recipient. Specify one mailbox without a display name.")
             return 2
-    print("Gmail SMTP:", smtp.is_gmail(), "Port:", settings.smtp_port)
+    print("Gmail SMTP:", settings.gmail_smtp, "Port:", settings.smtp_port)
     print("STARTTLS:", settings.smtp_use_tls, "Implicit TLS:", settings.smtp_use_ssl)
+    print(
+        "Username set:",
+        bool(settings.smtp_username),
+        "Password set:",
+        bool(settings.smtp_password),
+    )
+    print(
+        "Sender set:",
+        bool(settings.resolved_from_email),
+        "Reply-To set:",
+        bool(settings.email_reply_to),
+    )
     print("Sender name is Eventify:", settings.resolved_from_name == "Eventify")
     print("HTTPS frontend:", settings.resolved_frontend_url.startswith("https://"))
-    errors = smtp.configuration_errors()
+    errors = settings.email_configuration_errors()
     if errors:
         for error in errors:
             print(error)

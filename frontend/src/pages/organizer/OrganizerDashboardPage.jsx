@@ -91,21 +91,13 @@ function QrScannerPanel({ events }) {
     setCameraOn(false)
     setCameraBusy(false)
     if (scanner) {
-      try {
-        await scanner.stop()
-      } catch {
-        // Scanner may already be stopped.
-      }
-      try {
-        scanner.clear()
-      } catch {
-        // Nothing to clear.
-      }
+      try { await scanner.stop() } catch { /* already stopped */ }
+      try { scanner.clear() } catch { /* nothing to clear */ }
     }
   }, [])
 
   // Stop camera streams when leaving the scanner panel / page.
-  useEffect(() => () => { stopCamera() }, [stopCamera])
+  useEffect(() => () => { void stopCamera() }, [stopCamera])
 
   const handleDecoded = useCallback((decodedText) => {
     if (scanHandledRef.current) return
@@ -118,13 +110,25 @@ function QrScannerPanel({ events }) {
       title: 'QR code detected',
       message: 'Token captured from camera. Verify it, or press Check in ticket and confirm to admit this attendee.',
     })
-    stopCamera()
+    void stopCamera()
   }, [stopCamera])
 
   const startCamera = async (mode = facingMode) => {
+    if (cameraBusy) return
     setCameraError('')
     setCameraBusy(true)
     setDetected(false)
+    if (!window.isSecureContext) {
+      setCameraError('Camera requires a secure (HTTPS) context. Use localhost in development or HTTPS in production.')
+      setCameraBusy(false)
+      return
+    }
+    // Clean up any stale instance left by a failed previous attempt.
+    if (scannerRef.current && !cameraOn) {
+      try { await scannerRef.current.stop() } catch { /* ignore */ }
+      try { scannerRef.current.clear() } catch { /* ignore */ }
+      scannerRef.current = null
+    }
     try {
       const { Html5Qrcode } = await import('html5-qrcode')
       if (!scannerRef.current) {
@@ -140,25 +144,40 @@ function QrScannerPanel({ events }) {
       setCameraOn(true)
     } catch (err) {
       const name = err?.name || ''
+      const text = String(err || '')
       let message = 'Camera could not be started. Check permissions and try again, or paste the token manually.'
-      if (name === 'NotAllowedError' || /permission|denied/i.test(String(err))) {
+      if (name === 'NotAllowedError' || /permission|denied/i.test(text)) {
         message = 'Camera permission was denied. Allow camera access in your browser settings, or paste the token manually.'
-      } else if (name === 'NotFoundError' || /no camera|not found/i.test(String(err))) {
+      } else if (name === 'NotFoundError' || /no camera|not found/i.test(text)) {
         message = 'No camera was found on this device. You can upload a QR image or paste the token manually.'
+      } else if (name === 'NotReadableError' || /in use|could not be started/i.test(text)) {
+        message = 'Camera is already in use by another app. Close it and try again, or paste the token manually.'
+      } else if (name === 'OverconstrainedError' || /constraint/i.test(text)) {
+        message = 'The selected camera is not available. Try switching cameras, or paste the token manually.'
+      } else if (name === 'SecurityError' || /secure context|https/i.test(text)) {
+        message = 'Camera requires a secure (HTTPS) context. Use localhost in development or HTTPS in production.'
+      } else if (name === 'AbortError') {
+        message = 'Camera startup was interrupted. Please try again.'
       }
       setCameraError(message)
       setCameraOn(false)
+      // Clean up failed instance so the next Start click recreates it.
+      if (scannerRef.current) {
+        try { scannerRef.current.clear() } catch { /* ignore */ }
+        scannerRef.current = null
+      }
     } finally {
       setCameraBusy(false)
     }
   }
 
   const switchCamera = async () => {
+    if (cameraBusy) return
     const next = facingMode === 'environment' ? 'user' : 'environment'
     setFacingMode(next)
     if (cameraOn) {
       await stopCamera()
-      startCamera(next)
+      await startCamera(next)
     }
   }
 
@@ -167,15 +186,34 @@ function QrScannerPanel({ events }) {
     e.target.value = ''
     if (!file) return
     setCameraError('')
+    // Validate before touching any scanner instance.
+    if (!file.type || !file.type.startsWith('image/')) {
+      setCameraError('Unsupported file type. Upload a PNG or JPEG image of the QR code.')
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setCameraError('Image is too large (max 5 MB). Try a smaller photo.')
+      return
+    }
+    if (file.size === 0) {
+      setCameraError('The selected file is empty. Choose a valid QR image.')
+      return
+    }
     setBusy('upload')
+    // Avoid two html5-qrcode instances sharing the #qr-reader element.
+    if (cameraOn) await stopCamera()
+    let scanner = null
     try {
       const { Html5Qrcode } = await import('html5-qrcode')
-      const scanner = new Html5Qrcode('qr-reader')
+      scanner = new Html5Qrcode('qr-reader')
       const decoded = await scanner.scanFile(file, true)
       handleDecoded(decoded)
     } catch {
       setCameraError('No QR code could be read from that image. Try a clearer photo, or paste the token manually.')
     } finally {
+      if (scanner) {
+        try { scanner.clear() } catch { /* ignore */ }
+      }
       setBusy('')
     }
   }

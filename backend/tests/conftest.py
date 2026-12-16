@@ -4,6 +4,7 @@ import os
 # the isolated SQLite test suite; no Neon database is touched.
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 os.environ["EVENTIFY_JWT_SECRET"] = "eventify-test-secret-key-0123456789abcdef"
+os.environ["EVENTIFY_QR_SECRET"] = "eventify-test-qr-key-0123456789abcdef"
 os.environ["FRONTEND_URL"] = "http://localhost:5173"
 os.environ["FRONTEND_BASE_URL"] = ""
 # Never inherit an operator's relay or credentials from backend/.env.

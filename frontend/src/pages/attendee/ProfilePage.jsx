@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { authApi } from '../../api/client'
 import DashboardLayout from '../../components/layout/DashboardLayout'
@@ -29,16 +29,37 @@ export default function ProfilePage() {
   const [passwordMsg, setPasswordMsg] = useState('')
   const [verifyBusy, setVerifyBusy] = useState(false)
   const [verifyMsg, setVerifyMsg] = useState('')
+  const [statusError, setStatusError] = useState(false)
   const [passwordError, setPasswordError] = useState('')
 
+  // Access-token claims don't include verification. Recheck on return from
+  // another tab (the usual way to open the email) and after a full reload.
+  useEffect(() => {
+    let active = true
+    async function loadStatus() {
+      const profile = await refreshUser()
+      if (active) setStatusError(!profile)
+    }
+    loadStatus()
+    window.addEventListener('focus', loadStatus)
+    return () => {
+      active = false
+      window.removeEventListener('focus', loadStatus)
+    }
+  }, [refreshUser])
+
   const resendVerification = async () => {
+    if (verifyBusy || user?.email_verified) return
     setVerifyBusy(true)
     setVerifyMsg('')
     try {
-      await authApi.sendVerificationEmail()
-      setVerifyMsg('If verification is required, a verification email will arrive when email delivery is configured.')
-    } catch {
-      setVerifyMsg('Could not send the verification email right now. Please try again.')
+      const { data } = await authApi.sendVerificationEmail()
+      setVerifyMsg(data.message)
+      await refreshUser()
+    } catch (err) {
+      setVerifyMsg(err.response?.status === 429
+        ? 'Too many requests. Please wait before trying again.'
+        : 'Could not request a verification email. Please try again later.')
     } finally {
       setVerifyBusy(false)
     }
@@ -107,7 +128,7 @@ export default function ProfilePage() {
               <div className="db-avatar" style={{ width: 56, height: 56, fontSize: 20, borderRadius: 16 }}>
                 {(user?.full_name || user?.email || 'U').trim()[0].toUpperCase()}
               </div>
-              <div>
+              <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                 <div style={{ fontSize: 18, fontWeight: 700, color: '#18212F' }}>{user?.full_name || 'User'}</div>
                 <div style={{ fontSize: 14, color: '#64748B' }}>{user?.email || '—'}</div>
               </div>
@@ -127,12 +148,14 @@ export default function ProfilePage() {
             </form>
 
             <div style={{ display: 'grid', gap: 18, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', borderTop: '1px solid var(--border)', paddingTop: 20 }}>
-              <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Email</div><div className="db-table-primary">{user?.email || '—'}</div></div>
+              <div style={{ overflowWrap: 'anywhere' }}><div className="db-table-muted" style={{ marginBottom: 4 }}>Email</div><div className="db-table-primary">{user?.email || '—'}</div></div>
               <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Role</div><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'attendee'}</span></div></div>
               <div><div className="db-table-muted" style={{ marginBottom: 4 }}>Account status</div><div><span className="db-badge green">Active</span></div></div>
               <div>
                 <div className="db-table-muted" style={{ marginBottom: 4 }}>Email verification</div>
-                {user?.email_verified ? (
+                {user?.email_verified == null ? (
+                  <span role="status">{statusError ? 'Status unavailable. Reload to try again.' : 'Checking status…'}</span>
+                ) : user.email_verified ? (
                   <span className="db-badge green">Verified</span>
                 ) : (
                   <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -142,7 +165,7 @@ export default function ProfilePage() {
                     </button>
                   </span>
                 )}
-                {verifyMsg && <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>{verifyMsg}</p>}
+                {verifyMsg && !user?.email_verified && <p role="status" style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>{verifyMsg}</p>}
               </div>
             </div>
           </div>

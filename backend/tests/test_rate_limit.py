@@ -65,3 +65,25 @@ def test_login_endpoint_returns_429_when_rate_limited(
     assert second.status_code == 429
     assert second.json()["code"] == "rate_limited"
     assert int(second.headers["retry-after"]) >= 1
+
+
+def test_email_endpoints_limit_requests_per_route(client, register, login, monkeypatch):
+    register()
+    headers = {"Authorization": f"Bearer {login().json()['access_token']}"}
+    monkeypatch.setattr(rate_limit_module.settings, "auth_rate_limit_enabled", True)
+    monkeypatch.setattr(
+        rate_limit_module,
+        "auth_rate_limiter",
+        SlidingWindowRateLimiter(max_attempts=1, window_seconds=60),
+    )
+    for route, data, status in (
+        ("forgot-password", {"email": "missing@example.com"}, 200),
+        ("reset-password", {"token": "invalid.token", "new_password": "Pass1234"}, 400),
+        ("verify-email/confirm", {"token": "invalid.token"}, 400),
+        ("verify-email/request", None, 503),
+    ):
+        url = f"/api/v1/auth/{route}"
+        assert client.post(url, json=data, headers=headers).status_code == status
+        second = client.post(url, json=data, headers=headers)
+        assert second.status_code == 429
+        assert int(second.headers["retry-after"]) >= 1

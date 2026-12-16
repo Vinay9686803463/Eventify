@@ -221,10 +221,10 @@ fails.
 | Email provider | `EMAIL_PROVIDER` | — | `smtp` |
 | SMTP host | `SMTP_HOST` | — | `smtp.gmail.com` |
 | SMTP port | `SMTP_PORT` | — | `587` |
-| SMTP username | `SMTP_USERNAME` | — | `vinayssollapure@gmail.com` |
+| SMTP username | `SMTP_USERNAME` | — | `[redacted]` |
 | SMTP password | `SMTP_PASSWORD` | — | (set, not displayed) |
 | SMTP USE_TLS | `SMTP_USE_TLS` | — | `true` |
-| FROM email | `SMTP_FROM_EMAIL` | `EMAIL_FROM_ADDRESS` | `vinayssollapure@gmail.com` |
+| FROM email | `SMTP_FROM_EMAIL` | `EMAIL_FROM_ADDRESS` | `[redacted]` |
 | FROM name | `SMTP_FROM_NAME` | `EMAIL_FROM_NAME` | `Eventify` |
 | Frontend URL | `FRONTEND_URL` | `FRONTEND_BASE_URL` | `http://localhost:5173` |
 
@@ -353,3 +353,12 @@ horizontal overflow); public smoke and axe authenticated pages clean.
 Remaining: Neon cold-start latency (~3–4s first query after idle) is
 inherent to the serverless tier; multi-worker rate limiting still wants
 Redis (documented).
+
+## QR camera scanner (Step 3)
+
+- Source-level review of `QrScannerPanel` in `frontend/src/pages/organizer/OrganizerDashboardPage.jsx`.
+- Camera lifecycle hardened: secure-context check, stale-instance cleanup on failed start, stop/clear on unmount, no duplicate scanner instances on repeated Start, explicit handling for permission denied, camera not found, camera in use, invalid constraints, insecure context, and interrupted startup.
+- QR image upload now validates MIME type and 5 MB size before decoding and avoids two `html5-qrcode` instances sharing `#qr-reader`.
+- Duplicate frame protection remains via `scanHandledRef`; one detection triggers one token capture; check-in stays explicitly confirmed and disabled while processing.
+- Backend QR signature decoding now rejects non-canonical base64 (padding-bit tampering) and signature malleability (`backend/app/services/qr_service.py`).
+- Physical camera hardware is present (Integrated Webcam HD), but physical scan verification requires a second device and user participation; results are not claimed as completed.

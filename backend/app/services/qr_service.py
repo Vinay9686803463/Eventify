@@ -63,8 +63,13 @@ def decode_qr_token(token: str) -> dict:
     except Exception as exc:
         raise QRTokenError("Invalid QR token format") from exc
 
+    # Reject non-canonical base64 (padding-bit tampering) and signature
+    # tampering that decodes to the same bytes.
+    if _b64encode(body) != body_part or _b64encode(sig) != sig_part:
+        raise QRTokenError("Invalid QR token format")
+
     expected = hmac.new(_signing_key(), body, hashlib.sha256).digest()
-    if not hmac.compare_digest(sig, expected):
+    if not hmac.compare_digest(_b64encode(expected), sig_part):
         raise QRTokenError("Invalid QR signature")
 
     try:

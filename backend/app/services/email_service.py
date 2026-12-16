@@ -8,6 +8,7 @@ from collections import deque
 from datetime import datetime
 from email.headerregistry import Address
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from html import escape as _html_escape
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from app.core.config import settings
 from app.services import smtp
 from app.services.common import as_aware
 from app.services.smtp import send as _send_smtp
+from app.utils.email import mailbox
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +38,9 @@ class DeliveryQueue:
     def submit(self, message: EmailMessage) -> bool:
         with self._condition:
             if self.closed or len(self._pending) >= self._capacity:
-                logger.warning("Email rejected: queue %s", "closed" if self.closed else "full")
+                logger.warning(
+                    "Email rejected: queue %s", "closed" if self.closed else "full"
+                )
                 return False
             if self._worker is None:
                 worker = threading.Thread(
@@ -91,6 +95,11 @@ class DeliveryQueue:
 outbox = DeliveryQueue()
 
 
+def wait_for_pending_emails(timeout: float = 2.0) -> bool:
+    """Wait for queued emails to finish (used by tests)."""
+    return outbox.drain(timeout=timeout)
+
+
 def start_delivery() -> None:
     """Allow sequential application lifespans in the same interpreter."""
     global outbox
@@ -99,7 +108,7 @@ def start_delivery() -> None:
 
 
 def is_configured() -> bool:
-    return settings.email_configured and not smtp.configuration_errors()
+    return settings.email_configured
 
 
 def _enqueue(**fields) -> bool:
@@ -160,15 +169,19 @@ def _build(
     message = EmailMessage()
     message["Subject"] = _sanitize_header(subject)
     from_name = _sanitize_header(settings.resolved_from_name)
-    from_email = _sanitize_header(settings.resolved_from_email)
-    message["From"] = Address(display_name=from_name, addr_spec=smtp.mailbox(from_email))
-    message["To"] = Address(addr_spec=smtp.mailbox(to_email))
+    sender = Address(
+        display_name=from_name, addr_spec=mailbox(settings.resolved_from_email or "")
+    )
+    message["From"] = sender
+    message["To"] = Address(addr_spec=mailbox(to_email))
+    message["Date"] = formatdate(usegmt=True)
+    message["Message-ID"] = make_msgid(domain=sender.domain)
     if settings.email_reply_to:
-        message["Reply-To"] = Address(addr_spec=smtp.mailbox(settings.email_reply_to))
+        message["Reply-To"] = Address(addr_spec=mailbox(settings.email_reply_to))
 
     safe_name = _html_escape(first_name)
     safe_heading = _html_escape(heading)
-    safe_intro = _html_escape(intro)
+    safe_intro = _html_escape(intro).replace("\n", "<br>")
     safe_footnote = _html_escape(footnote)
     button_html = ""
     if button_label and button_url:
@@ -184,7 +197,8 @@ def _build(
           Or copy this link:<br>{safe_url}
         </p>"""
     html = f"""<!DOCTYPE html>
-<html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
 </head><body style="margin:0;background:#F4F0FF;padding:16px;
 font-family:Arial,sans-serif">
   <div style="max-width:560px;margin:0 auto;background:#fff;
@@ -194,7 +208,7 @@ border-radius:16px;padding:28px 20px;overflow-wrap:anywhere">
     </div>
     <h1 style="font-size:22px;color:#18212F;margin:0 0 12px">{safe_heading}</h1>
     <p style="color:#475569;line-height:1.7;margin:0">Hi {safe_name},</p>
-    <p style="color:#475569;line-height:1.7">{safe_intro.replace(chr(10), '<br>')}</p>
+    <p style="color:#475569;line-height:1.7">{safe_intro}</p>
     {button_html}
     <p style="color:#64748B;font-size:13px;line-height:1.7;margin-top:24px">
       {safe_footnote}
@@ -298,8 +312,9 @@ def send_event_cancelled_email(*, user, event) -> bool:
     when = _event_when(event)
     title = getattr(event, "title", "an event you booked")
     intro = (
-        f"{title}, scheduled for {when}, has been cancelled. "
-        "Please do not travel to the venue. Eventify demo payments do not "
+        f"{title}, scheduled for {when}, has been cancelled.\n"
+        f"Venue: {_event_location(event)}\n\n"
+        "This event will not take place. Eventify demo payments do not "
         "charge your account, so no refund is needed."
     )
     return _enqueue(
@@ -325,17 +340,22 @@ def _event_when(event) -> str:
     return local.strftime("%d %b %Y, %I:%M %p IST")
 
 
+def _event_location(event) -> str:
+    venue = getattr(event, "venue", None)
+    kind = getattr(event, "event_type", None)
+    if kind == "online":
+        return "Online"
+    location = (
+        f"{venue.name}, {venue.address}, {venue.city}" if venue else "To be announced"
+    )
+    return f"{location} and online" if kind == "hybrid" else location
+
+
 def send_booking_email(*, user, registration, event, confirmed: bool) -> bool:
     """Booking outcome email (best-effort; in-app notification is primary)."""
     when = _event_when(event)
     title = event.title if event else "your event"
-    venue = getattr(event, "venue", None)
-    if getattr(event, "event_type", None) == "online":
-        location = "Online"
-    elif venue:
-        location = f"{venue.name}, {venue.address}, {venue.city}"
-    else:
-        location = "To be announced"
+    location = _event_location(event)
     amount = registration.total_amount
     total = f"{getattr(event, 'currency', 'INR')} {amount:,.2f}" if amount else "Free"
     status = "confirmed" if confirmed else "cancelled"
@@ -353,11 +373,11 @@ def send_booking_email(*, user, registration, event, confirmed: bool) -> bool:
     if confirmed:
         subject = f"Booking confirmed — {title}"
         heading = "You're booked!"
-        intro += "\n\nFind your QR tickets in My Tickets and your receipt in My Bookings."
+        intro += "\n\nFind QR tickets in My Tickets and your receipt in My Bookings."
     else:
         subject = f"Booking cancelled — {title}"
         heading = "Booking cancelled"
-        intro += "\n\nReserved seats have been released. This booking is no longer valid."
+        intro += "\n\nSeats have been released. This booking is no longer valid."
     section = "tickets" if confirmed else "bookings"
     return _enqueue(
         to_email=user.email,

@@ -1,12 +1,13 @@
-import { useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { Lock, CalendarDays, CheckCircle, AlertCircle } from 'lucide-react'
 import { authApi } from '../../api/client'
-import Container from '../../components/ui/Container'
+import { useAuth } from '../../context/AuthContext'
+import useEmailToken from './useEmailToken'
 
 export default function ResetPasswordPage() {
-  const [searchParams] = useSearchParams()
-  const token = searchParams.get('token') || ''
+  const token = useEmailToken()
+  const { clearSession } = useAuth()
   const navigate = useNavigate()
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -14,8 +15,15 @@ export default function ResetPasswordPage() {
   const [done, setDone] = useState(false)
   const [error, setError] = useState('')
 
+  useEffect(() => {
+    if (!done) return
+    const timeout = setTimeout(() => navigate('/login', { replace: true }), 1500)
+    return () => clearTimeout(timeout)
+  }, [done, navigate])
+
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (busy || done) return
     setError('')
     if (newPassword.length < 8) {
       setError('Password must be at least 8 characters.')
@@ -28,11 +36,15 @@ export default function ResetPasswordPage() {
     setBusy(true)
     try {
       await authApi.resetPassword(token, newPassword)
+      clearSession()
+      setNewPassword('')
+      setConfirmPassword('')
       setDone(true)
-      setTimeout(() => navigate('/login', { replace: true }), 1500)
     } catch (err) {
-      const msg = err?.response?.data?.detail || 'This reset link is invalid or has expired. Request a new one.'
-      setError(typeof msg === 'string' ? msg : 'This reset link is invalid or has expired.')
+      const status = err.response?.status
+      if (status === 400 || status === 422) setError('This reset link is invalid or has expired. Request a new one.')
+      else if (status === 429) setError('Too many attempts. Please wait before trying again.')
+      else setError('Could not confirm the password change. Check your connection and try again.')
     } finally {
       setBusy(false)
     }
@@ -40,8 +52,7 @@ export default function ResetPasswordPage() {
 
   return (
     <div className="auth-page">
-      <Container className="max-w-md">
-        <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-2xl p-8" style={{ background: '#fff' }}>
+      <div className="auth-card">
           <div className="auth-header">
             <Link to="/" className="brand" style={{ justifyContent: 'center' }}>
               <div className="brand-mark"><CalendarDays size={20} /></div>
@@ -52,13 +63,13 @@ export default function ResetPasswordPage() {
           </div>
 
           {done ? (
-            <div style={{ textAlign: 'center', padding: '12px 0 4px' }}>
+            <div role="status" style={{ textAlign: 'center', padding: '12px 0 4px' }}>
               <CheckCircle size={36} color="#059669" style={{ margin: '0 auto 10px' }} />
               <p style={{ color: 'var(--text-muted)' }}>Password updated. Redirecting to sign in…</p>
             </div>
           ) : !token ? (
             <div>
-              <div className="alert alert-error" style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+              <div className="alert alert-error" role="alert" style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
                 <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>No reset token was provided. Open the link from your reset email, or request a new one.</span>
               </div>
@@ -67,7 +78,7 @@ export default function ResetPasswordPage() {
           ) : (
             <form className="auth-form" onSubmit={handleSubmit}>
               {error && (
-                <div className="alert alert-error" style={{ display: 'flex', gap: 8 }}>
+                <div className="alert alert-error" role="alert" style={{ display: 'flex', gap: 8 }}>
                   <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                   <span>{error}</span>
                 </div>
@@ -76,7 +87,7 @@ export default function ResetPasswordPage() {
                 <label className="field-label" htmlFor="reset-new">New password</label>
                 <div className="input-with-icon">
                   <Lock className="input-icon" />
-                  <input id="reset-new" className="input" type="password" autoComplete="new-password" required minLength={8} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+                  <input id="reset-new" className="input" type="password" autoComplete="new-password" required minLength={8} maxLength={128} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
                 </div>
               </div>
               <div>
@@ -89,10 +100,10 @@ export default function ResetPasswordPage() {
               <button type="submit" className="btn btn-primary btn-block" disabled={busy} style={{ padding: '14px 20px' }}>
                 {busy ? 'Updating…' : 'Set new password'}
               </button>
+              {error && <Link className="auth-footer" to="/forgot-password">Request a new reset link</Link>}
             </form>
           )}
-        </div>
-      </Container>
+      </div>
     </div>
   )
 }

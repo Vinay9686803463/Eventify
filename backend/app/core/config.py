@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.utils.email import mailbox
+
 BASE_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = BASE_DIR / ".env"
 
@@ -68,11 +70,15 @@ class Settings(BaseSettings):
     # enabled we do not also start STARTTLS.
     smtp_use_ssl: bool = Field(default=False, alias="SMTP_USE_SSL")
     # Accept both canonical and legacy/env-example names.
-    smtp_from_email: str | None = Field(default=None, alias="SMTP_FROM_EMAIL")
-    email_from_address: str | None = Field(default=None, alias="EMAIL_FROM_ADDRESS")
+    smtp_from_email: str | None = Field(
+        default=None, alias="SMTP_FROM_EMAIL", repr=False
+    )
+    email_from_address: str | None = Field(
+        default=None, alias="EMAIL_FROM_ADDRESS", repr=False
+    )
     smtp_from_name: str = Field(default="Eventify", alias="SMTP_FROM_NAME")
     email_from_name: str | None = Field(default=None, alias="EMAIL_FROM_NAME")
-    email_reply_to: str | None = Field(default=None, alias="EMAIL_REPLY_TO")
+    email_reply_to: str | None = Field(default=None, alias="EMAIL_REPLY_TO", repr=False)
 
     # Optional DB pool tuning (safe defaults for Neon/Postgres).
     db_pool_size: int = Field(default=5, ge=1, le=20, alias="DB_POOL_SIZE")
@@ -160,7 +166,9 @@ class Settings(BaseSettings):
             or any(c in value for c in "\\?#*%")
             or any(c.isspace() or not c.isprintable() for c in value)
         ):
-            raise ValueError("Use a single frontend origin without a path or credentials")
+            raise ValueError(
+                "Use a single frontend origin without a path or credentials"
+            )
         local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
         if parsed.scheme != "https" and not (local and parsed.scheme == "http"):
             raise ValueError("The frontend origin must use HTTPS outside loopback")
@@ -188,12 +196,60 @@ class Settings(BaseSettings):
         return self.email_from_name or self.smtp_from_name or "Eventify"
 
     @property
+    def gmail_smtp(self) -> bool:
+        return (self.smtp_host or "").lower().rstrip(".") in {
+            "smtp.gmail.com",
+            "smtp.googlemail.com",
+        }
+
+    @property
+    def smtp_login_password(self) -> str:
+        password = self.smtp_password or ""
+        # Google displays App Passwords in groups of four.
+        return password.replace(" ", "") if self.gmail_smtp else password
+
+    def email_configuration_errors(self) -> list[str]:
+        """Do not break application startup when optional SMTP is unavailable."""
+        errors = []
+        if self.email_provider != "smtp":
+            errors.append("Set EMAIL_PROVIDER=smtp to enable delivery.")
+        if not self.smtp_host or any(c.isspace() for c in self.smtp_host):
+            errors.append("Set SMTP_HOST.")
+        if not (self.smtp_use_tls or self.smtp_use_ssl):
+            errors.append(
+                "Enable SMTP_USE_TLS (STARTTLS) or SMTP_USE_SSL (implicit TLS)."
+            )
+        for key, value in (
+            ("SMTP_FROM_EMAIL or EMAIL_FROM_ADDRESS", self.resolved_from_email),
+            ("EMAIL_REPLY_TO", self.email_reply_to),
+        ):
+            if key == "EMAIL_REPLY_TO" and not value:
+                continue
+            try:
+                mailbox(value or "")
+            except ValueError:
+                errors.append(f"Set {key} to one valid mailbox.")
+        username = self.smtp_username or ""
+        password = self.smtp_login_password
+        if self.gmail_smtp or username or password:
+            if not username.strip():
+                errors.append("Set SMTP_USERNAME.")
+            if not password.strip():
+                errors.append("Set SMTP_PASSWORD.")
+        if self.gmail_smtp:
+            if self.smtp_port != (465 if self.smtp_use_ssl else 587):
+                errors.append("Gmail requires port 587 with STARTTLS or 465 with SSL.")
+            if username.casefold() != (self.resolved_from_email or "").casefold():
+                errors.append("Use the full Gmail SMTP_USERNAME as SMTP_FROM_EMAIL.")
+            if not (len(password) == 16 and password.isascii() and password.isalnum()):
+                errors.append(
+                    "SMTP_PASSWORD must be a 16-character Google App Password."
+                )
+        return errors
+
+    @property
     def email_configured(self) -> bool:
-        return (
-            self.email_provider == "smtp"
-            and bool(self.smtp_host)
-            and bool(self.resolved_from_email)
-        )
+        return self.email_provider == "smtp" and not self.email_configuration_errors()
 
     @property
     def cors_origins(self) -> list[str]:
