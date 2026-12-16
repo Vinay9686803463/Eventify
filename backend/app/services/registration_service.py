@@ -759,7 +759,10 @@ def list_my_registrations(db: Session, *, user: User) -> list[Registration]:
             db.commit()
     stmt = (
         select(Registration)
-        .options(selectinload(Registration.tickets), joinedload(Registration.event))
+        .options(
+            selectinload(Registration.tickets),
+            joinedload(Registration.event).joinedload(Event.venue),
+        )
         .where(Registration.user_id == user.id)
         .order_by(Registration.created_at.desc(), Registration.id.desc())
     )
@@ -769,7 +772,10 @@ def list_my_registrations(db: Session, *, user: User) -> list[Registration]:
 def get_registration(db: Session, *, registration_id: int, actor: User) -> Registration:
     reg = db.scalar(
         select(Registration)
-        .options(selectinload(Registration.tickets))
+        .options(
+            selectinload(Registration.tickets),
+            joinedload(Registration.event).joinedload(Event.venue),
+        )
         .where(Registration.id == registration_id)
     )
     if reg is None:

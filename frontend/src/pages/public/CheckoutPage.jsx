@@ -108,6 +108,7 @@ export default function CheckoutPage() {
       <div className="section">
         <div className="container">
           <EmptyState
+            standalone
             title="Sign in required"
             message="Please sign in to complete your booking."
             action={<Link to="/login" className="btn btn-primary">Sign In</Link>}
@@ -120,7 +121,7 @@ export default function CheckoutPage() {
   if (loading) {
     return (
       <div className="section">
-        <div className="container" style={{ maxWidth: 760 }}>
+        <div className="container" role="status" aria-label="Loading checkout" style={{ maxWidth: 760 }}>
           <div className="skeleton" style={{ height: 220, borderRadius: 20, marginBottom: 20 }} />
           <div className="skeleton skeleton-line" style={{ width: '50%', height: 24 }} />
         </div>
@@ -133,6 +134,7 @@ export default function CheckoutPage() {
       <div className="section">
         <div className="container">
           <EmptyState
+            standalone
             title="Unable to load checkout"
             message={error || (!eventId ? 'No event selected. Please choose tickets from the event page first.' : 'Please return to the event page and select your tickets again.')}
             action={<Link to="/explore" className="btn btn-primary">Browse events</Link>}
@@ -154,7 +156,7 @@ export default function CheckoutPage() {
         <div className="detail-layout">
           <div>
             <div className="detail-card" style={{ marginBottom: 20 }}>
-              <div style={{ display: 'flex', gap: 16 }}>
+              <div className="checkout-event">
                 <img
                   src={getEventImage(event)}
                   alt={event.title}
@@ -178,11 +180,11 @@ export default function CheckoutPage() {
               <div style={{ display: 'grid', gap: 14 }}>
                 <div>
                   <span className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><User size={15} /> Full name</span>
-                  <div className="input" style={{ display: 'flex', alignItems: 'center', background: '#F8FAFC' }}>{user.full_name || '—'}</div>
+                  <div className="input" style={{ background: 'var(--bg-soft)' }}>{user.full_name || '—'}</div>
                 </div>
                 <div>
                   <span className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Mail size={15} /> Email</span>
-                  <div className="input" style={{ display: 'flex', alignItems: 'center', background: '#F8FAFC' }}>{user.email || '—'}</div>
+                  <div className="input" style={{ background: 'var(--bg-soft)' }}>{user.email || '—'}</div>
                 </div>
                 <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
                   Tickets will be issued to your Eventify account ({user.email}).
@@ -199,7 +201,7 @@ export default function CheckoutPage() {
               </div>
 
               {payError && (
-                <div className="alert alert-error" style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <div className="alert alert-error" role="alert" style={{ marginBottom: 16, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
                   <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                   <span>{payError}</span>
                 </div>

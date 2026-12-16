@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams, Link } from 'react-router-dom'
 import { Search, MapPin, SlidersHorizontal, X } from 'lucide-react'
-import { eventsApi, categoriesApi, favoritesApi } from '../../api/client'
-import { useAuth } from '../../context/AuthContext'
+import { eventsApi, categoriesApi } from '../../api/client'
+import useFavorites from './useFavorites'
 import EventCard from '../../components/EventCard'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
@@ -130,12 +130,12 @@ function FiltersForm({ initial, onApply }) {
 }
 
 export default function ExplorePage() {
-  const { user } = useAuth()
+  const { favorites, favoriteBusy, favoriteError, toggleFavorite } = useFavorites()
   const [searchParams, setSearchParams] = useSearchParams()
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [favorites, setFavorites] = useState({})
+  const [retry, setRetry] = useState(0)
   const PAGE_SIZE = 12
   const [visibleState, setVisibleState] = useState({ key: '', count: PAGE_SIZE })
   const [categories, setCategories] = useState([])
@@ -176,19 +176,7 @@ export default function ExplorePage() {
         if (sort === 'price-high') { params.sort_by = 'ticket_price'; params.sort_order = 'desc' }
         const res = await eventsApi.list(params)
         const list = normalizeList(res?.data).map(normalizeEvent).filter((e) => e && e.title)
-        if (mounted) {
-          setEvents(list)
-          if (user) {
-            favoritesApi.list().then((favRes) => {
-              if (!mounted) return
-              const seeded = {}
-              for (const f of normalizeList(favRes?.data)) {
-                if (f.event_id != null) seeded[f.event_id] = true
-              }
-              setFavorites(seeded)
-            }).catch(() => {})
-          }
-        }
+        if (mounted) setEvents(list)
       } catch (err) {
         console.warn('Events load failed:', err?.message || err)
         if (mounted) {
@@ -212,7 +200,7 @@ export default function ExplorePage() {
     }
     load()
     return () => { mounted = false }
-  }, [searchParams, user])
+  }, [searchParams, retry])
 
   const filtered = useMemo(() => {
     let list = [...events]
@@ -267,20 +255,6 @@ export default function ExplorePage() {
   }
   const hasFilters = !!(searchParams.get('q') || searchParams.get('city') || searchParams.get('category') || searchParams.get('date') || searchParams.get('type') || searchParams.get('min_price') || searchParams.get('max_price'))
   const activeCategory = searchParams.get('category') || ''
-  const toggleFavorite = async (event) => {
-    const id = event?.id
-    if (id == null) return
-    const currentlyFav = !!favorites[id]
-    setFavorites((p) => ({ ...p, [id]: !currentlyFav }))
-    if (user) {
-      try {
-        if (currentlyFav) await favoritesApi.remove(id)
-        else await favoritesApi.add(id)
-      } catch {
-        setFavorites((p) => ({ ...p, [id]: currentlyFav }))
-      }
-    }
-  }
 
   return (
     <div className="section" style={{ paddingTop: 40 }}>
@@ -292,8 +266,8 @@ export default function ExplorePage() {
         </div>
 
         <div style={{ display: 'flex', gap: 10, marginBottom: 20, flexWrap: 'wrap' }}>
-          <button type="button" className={`btn ${!showCategories ? 'btn-primary' : 'btn-outline'}`} onClick={() => { const n = new URLSearchParams(searchParams); n.delete('view'); setSearchParams(n) }}>Events</button>
-          <button type="button" className={`btn ${showCategories ? 'btn-primary' : 'btn-outline'}`} onClick={() => { const n = new URLSearchParams(searchParams); n.set('view','categories'); setSearchParams(n) }}>Browse categories</button>
+          <button type="button" aria-pressed={!showCategories} className={`btn ${!showCategories ? 'btn-primary' : 'btn-outline'}`} onClick={() => { const n = new URLSearchParams(searchParams); n.delete('view'); setSearchParams(n) }}>Events</button>
+          <button type="button" aria-pressed={showCategories} className={`btn ${showCategories ? 'btn-primary' : 'btn-outline'}`} onClick={() => { const n = new URLSearchParams(searchParams); n.set('view','categories'); setSearchParams(n) }}>Browse categories</button>
           {activeCategory && <span className="badge badge-purple" style={{ alignSelf: 'center' }}>Category: {activeCategory}</span>}
         </div>
 
@@ -308,7 +282,7 @@ export default function ExplorePage() {
                 const slug = c.slug || c.name?.toLowerCase().replace(/\s+/g,'-')
                 const active = activeCategory === slug
                 return (
-                  <button key={slug} type="button" className={`btn ${active ? 'btn-primary' : 'btn-outline'} btn-sm`} onClick={() => selectCategory(slug)}>
+                  <button key={slug} type="button" aria-pressed={active} className={`btn ${active ? 'btn-primary' : 'btn-outline'} btn-sm`} onClick={() => selectCategory(slug)}>
                     {c.name}
                   </button>
                 )
@@ -342,17 +316,18 @@ export default function ExplorePage() {
 
           <div>
             <div className="results-bar">
-              <p className="results-count">{loading ? 'Loading events...' : `${filtered.length} ${filtered.length === 1 ? 'event' : 'events'} found`}</p>
+              <p className="results-count" role="status">{loading ? 'Loading events...' : !error && `${filtered.length} ${filtered.length === 1 ? 'event' : 'events'} found`}</p>
               {hasFilters && <button type="button" className="btn btn-ghost btn-sm" onClick={clearFilters}><X size={15} /> Clear filters</button>}
             </div>
 
+            {favoriteError && <div className="alert alert-error" role="alert">{favoriteError}</div>}
             {loading ? (
               <EventsGridSkeleton count={6} />
             ) : error ? (
               <ErrorState
                 title={error.type === 'schema' ? 'Database setup required' : error.type === 'network' ? 'Connection problem' : "Couldn't load events"}
                 message={error.message}
-                onRetry={() => setSearchParams(new URLSearchParams(searchParams))}
+                onRetry={() => setRetry(n => n + 1)}
               />
             ) : filtered.length === 0 ? (
               <EmptyState
@@ -364,7 +339,7 @@ export default function ExplorePage() {
               <>
                 <div className="events-grid">
                   {filtered.slice(0, visibleCount).map((event) => (
-                    <EventCard key={event.id} event={event} isFavorite={!!favorites[event.id]} onToggleFavorite={toggleFavorite} />
+                    <EventCard key={event.id} event={event} isFavorite={!!favorites[event.id]} favoriteBusy={favoriteBusy(event.id)} onToggleFavorite={toggleFavorite} />
                   ))}
                 </div>
                 {filtered.length > visibleCount && (

@@ -2,17 +2,19 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { authApi } from '../../api/client'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { Home, CalendarCheck2, Ticket, User, Compass, Bell, Heart, Settings, Lock } from 'lucide-react'
+import { Home, CalendarCheck2, Ticket, CreditCard, User, Compass, Bell, Heart, Settings, Lock } from 'lucide-react'
 
 const NAV = [
   { key: 'overview', label: 'Overview', icon: Home, to: '/attendee' },
   { key: 'explore', label: 'Explore Events', icon: Compass, to: '/explore' },
-  { key: 'registrations', label: 'My Registrations', icon: CalendarCheck2, to: '/attendee' },
-  { key: 'tickets', label: 'My Tickets', icon: Ticket, to: '/attendee' },
-  { key: 'saved', label: 'Saved Events', icon: Heart, to: '/attendee' },
-  { key: 'notifications', label: 'Notifications', icon: Bell, to: '/attendee' },
+  { key: 'registrations', label: 'My Registrations', icon: CalendarCheck2, to: '/attendee?section=registrations' },
+  { key: 'bookings', label: 'My Bookings', icon: Ticket, to: '/attendee?section=bookings' },
+  { key: 'tickets', label: 'My Tickets', icon: Ticket, to: '/attendee?section=tickets' },
+  { key: 'payments', label: 'Payment History', icon: CreditCard, to: '/attendee?section=payments' },
+  { key: 'saved', label: 'Saved Events', icon: Heart, to: '/attendee?section=saved' },
+  { key: 'notifications', label: 'Notifications', icon: Bell, to: '/attendee?section=notifications' },
   { key: 'profile', label: 'My Profile', icon: User, to: '/attendee/profile', active: true },
-  { key: 'settings', label: 'Settings', icon: Settings, to: '/attendee' },
+  { key: 'settings', label: 'Settings', icon: Settings, to: '/attendee?section=settings' },
 ]
 
 export default function ProfilePage() {
@@ -129,13 +131,13 @@ export default function ProfilePage() {
                 {(user?.full_name || user?.email || 'U').trim()[0].toUpperCase()}
               </div>
               <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                <div style={{ fontSize: 18, fontWeight: 700, color: '#18212F' }}>{user?.full_name || 'User'}</div>
-                <div style={{ fontSize: 14, color: '#64748B' }}>{user?.email || '—'}</div>
+                <div style={{ fontSize: 18, fontWeight: 700 }}>{user?.full_name || 'User'}</div>
+                <div style={{ fontSize: 14, color: 'var(--text-muted)' }}>{user?.email || '—'}</div>
               </div>
             </div>
 
-            {profileMsg && <div className="db-notice" style={{ marginBottom: 16 }}>{profileMsg}</div>}
-            {profileError && <div className="db-notice warn" style={{ marginBottom: 16 }}>{profileError}</div>}
+            {profileMsg && <div className="db-notice" role="status" style={{ marginBottom: 16 }}>{profileMsg}</div>}
+            {profileError && <div className="db-notice warn" role="alert" style={{ marginBottom: 16 }}>{profileError}</div>}
 
             <form onSubmit={saveProfile} style={{ display: 'grid', gap: 16, marginBottom: 24 }}>
               <div>
@@ -159,7 +161,7 @@ export default function ProfilePage() {
                   <span className="db-badge green">Verified</span>
                 ) : (
                   <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <span className="db-badge" style={{ background: '#FFFBEB', color: '#92400E' }}>Not verified</span>
+                    <span className="db-badge amber">Not verified</span>
                     <button type="button" className="btn btn-outline btn-sm" onClick={resendVerification} disabled={verifyBusy}>
                       {verifyBusy ? 'Sending…' : 'Resend verification email'}
                     </button>
@@ -179,8 +181,8 @@ export default function ProfilePage() {
             </div>
           </div>
           <div className="db-panel-body">
-            {passwordMsg && <div className="db-notice" style={{ marginBottom: 16 }}>{passwordMsg}</div>}
-            {passwordError && <div className="db-notice warn" style={{ marginBottom: 16 }}>{passwordError}</div>}
+            {passwordMsg && <div className="db-notice" role="status" style={{ marginBottom: 16 }}>{passwordMsg}</div>}
+            {passwordError && <div className="db-notice warn" role="alert" style={{ marginBottom: 16 }}>{passwordError}</div>}
             <form onSubmit={changePassword} style={{ display: 'grid', gap: 16, maxWidth: 480 }}>
               <div>
                 <label className="field-label" htmlFor="pw-current">Current password</label>

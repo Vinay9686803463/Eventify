@@ -6,6 +6,8 @@ import {
 } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import DashboardLayout from '../../components/layout/DashboardLayout'
+import useDashboardSection from '../../components/layout/useDashboardSection'
+import TableScroll from '../../components/ui/TableScroll'
 import {
   adminApi, attendanceApi, categoriesApi, eventsApi, organizerApi,
   registrationsApi, venuesApi,
@@ -42,7 +44,7 @@ function StatCard({ icon: Icon, label, value, meta, tone }) {
 
 function Empty({ icon: Icon, title, text }) {
   return (
-    <div className="db-empty">
+    <div className="db-empty" role="status">
       <div className="db-empty-icon"><Icon size={24} /></div>
       <h3 className="db-empty-title">{title}</h3>
       <p className="db-empty-text">{text}</p>
@@ -97,9 +99,14 @@ function UsersTable({ roleFilter, currentUserId }) {
   }, [page, search, roleFilter, refreshKey])
 
   const updateUser = async (id, payload) => {
-    await adminApi.updateUser(id, payload)
-    setConfirmKey('')
-    setRefreshKey((k) => k + 1)
+    try {
+      await adminApi.updateUser(id, payload)
+      setRefreshKey((k) => k + 1)
+    } catch {
+      setError('Could not update the user. Reload the list to check their current status.')
+    } finally {
+      setConfirmKey('')
+    }
   }
 
   const pages = Math.max(1, Math.ceil((data.total || 0) / pageSize))
@@ -119,12 +126,12 @@ function UsersTable({ roleFilter, currentUserId }) {
         </div>
         <span style={{ color: 'var(--text-muted)', fontSize: 14 }}>{data.total} user(s)</span>
       </div>
-      {error && <div className="db-notice warn">{error}</div>}
-      {loading ? <div className="db-skeleton" style={{ height: 160 }} /> : data.items.length === 0 ? (
+      {error && <div className="db-notice warn" role="alert">{error} <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => setRefreshKey(k => k + 1)}>Retry</button></div>}
+      {loading ? <div className="db-skeleton" role="status" aria-label="Loading users" style={{ height: 160 }} /> : error ? null : data.items.length === 0 ? (
         <Empty icon={Users} title="No users found" text="Try a different search or register new users first." />
       ) : (
         <>
-          <div className="db-table-wrap">
+          <TableScroll label={roleFilter ? 'Organizers' : 'User management'}>
             <table className="db-table">
               <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Joined</th><th>Actions</th></tr></thead>
               <tbody>
@@ -174,7 +181,7 @@ function UsersTable({ roleFilter, currentUserId }) {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'flex-end' }}>
             <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
             <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>Page {page} of {pages}</span>
@@ -199,7 +206,7 @@ function EventSelect({ events, value, onChange, label }) {
 
 export default function AdminDashboard() {
   const { user } = useAuth()
-  const [section, setSection] = useState('overview')
+  const [section, setSection] = useDashboardSection(NAV)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -224,6 +231,7 @@ export default function AdminDashboard() {
   const [attendanceSummary, setAttendanceSummary] = useState(null)
   const [paymentsData, setPaymentsData] = useState({ items: [], total: 0, pages: 0, revenue_total: 0 })
   const [paymentsLoading, setPaymentsLoading] = useState(false)
+  const [paymentsError, setPaymentsError] = useState('')
   const [paySearch, setPaySearch] = useState('')
   const [payStatus, setPayStatus] = useState('')
   const [payEventId, setPayEventId] = useState('')
@@ -268,6 +276,8 @@ export default function AdminDashboard() {
     const load = async () => {
       setEventRowsLoading(true)
       setEventRowsError('')
+      setEventRows([])
+      setAttendanceSummary(null)
       try {
         if (section === 'bookings') {
           const res = await organizerApi.eventRegistrations(Number(effectiveEventId))
@@ -283,7 +293,7 @@ export default function AdminDashboard() {
           if (!mounted) return
           if (sumRes.status === 'fulfilled') setAttendanceSummary(sumRes.value?.data || null)
           if (listRes.status === 'fulfilled') setEventRows(normalizeList(listRes.value?.data))
-          if (sumRes.status === 'rejected' && listRes.status === 'rejected') setEventRowsError('Could not load attendance data.')
+          if (sumRes.status === 'rejected' || listRes.status === 'rejected') setEventRowsError('Could not load all attendance data.')
         }
       } catch {
         if (mounted) setEventRowsError('Could not load event data.')
@@ -297,10 +307,11 @@ export default function AdminDashboard() {
 
   // Demo payments via the global admin payments API (paginated/filterable).
   useEffect(() => {
-    if (section !== 'payments') return
+    if (section !== 'payments' && section !== 'analytics') return
     let mounted = true
     const load = async () => {
       setPaymentsLoading(true)
+      setPaymentsError('')
       try {
         const params = { page: payPage, page_size: 10 }
         if (paySearch.trim()) params.search = paySearch.trim()
@@ -318,7 +329,7 @@ export default function AdminDashboard() {
           revenue_total: Number(body.revenue_total || 0),
         })
       } catch {
-        if (mounted) setError('Could not load demo payment records.')
+        if (mounted) setPaymentsError('Could not load demo payment records.')
       } finally {
         if (mounted) setPaymentsLoading(false)
       }
@@ -471,8 +482,9 @@ export default function AdminDashboard() {
       subtitle={section === 'overview' ? `Welcome, ${user?.full_name || 'Admin'}. Monitor and manage the Eventify platform.` : 'Platform administration.'}
       navItems={navItems}
     >
-      {error && <div className="db-notice warn">{error}</div>}
-      {notice && <div className="db-notice" style={{ marginBottom: 16 }}>{notice}</div>}
+      {(loading || (eventRowsLoading && ['bookings', 'tickets', 'reports'].includes(section)) || (paymentsLoading && ['payments', 'analytics'].includes(section))) && <span className="sr-only" role="status">Loading admin data…</span>}
+      {error && <div className="db-notice warn" role="alert">{error} <button className="db-btn db-btn-sm db-btn-outline" onClick={refresh}>Retry</button></div>}
+      {notice && <div className="db-notice" role="status" style={{ marginBottom: 16 }}>{notice}</div>}
 
       {section === 'overview' && (
         <>
@@ -491,7 +503,7 @@ export default function AdminDashboard() {
               {loading ? <div className="db-skeleton" style={{ height: 140 }} /> : events.length === 0 ? (
                 <Empty icon={Calendar} title="No events found" text="Events will appear here once they are created." />
               ) : (
-                <div className="db-table-wrap">
+                <TableScroll label="Recent events">
                   <table className="db-table">
                     <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
                     <tbody>
@@ -505,7 +517,7 @@ export default function AdminDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               )}
             </div>
           </div>
@@ -529,7 +541,7 @@ export default function AdminDashboard() {
             {loading ? <div className="db-skeleton" style={{ height: 140 }} /> : events.length === 0 ? (
               <Empty icon={Calendar} title="No events found" text="Events will appear here when available." />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="Event moderation">
                 <table className="db-table">
                   <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th><th>Featured</th><th>Actions</th></tr></thead>
                   <tbody>
@@ -559,7 +571,7 @@ export default function AdminDashboard() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -573,7 +585,7 @@ export default function AdminDashboard() {
               {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : categories.length === 0 ? (
                 <Empty icon={Folder} title="No categories found" text="Create the first category below." />
               ) : (
-                <div className="db-table-wrap">
+                <TableScroll label="Categories">
                   <table className="db-table">
                     <thead><tr><th>Name</th><th>Slug</th><th>Description</th><th>Status</th><th>Actions</th></tr></thead>
                     <tbody>
@@ -600,7 +612,7 @@ export default function AdminDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               )}
               <form onSubmit={createCategory} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
                 <div>
@@ -622,7 +634,7 @@ export default function AdminDashboard() {
               {loading ? <div className="db-skeleton" style={{ height: 100 }} /> : venues.length === 0 ? (
                 <Empty icon={Building} title="No venues yet" text="Add venues below so organizers can assign them to events." />
               ) : (
-                <div className="db-table-wrap">
+                <TableScroll label="Venues">
                   <table className="db-table">
                     <thead><tr><th>Name</th><th>City</th><th>Capacity</th><th>Status</th></tr></thead>
                     <tbody>
@@ -636,7 +648,7 @@ export default function AdminDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               )}
               <form onSubmit={createVenue} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
                 <div><label className="field-label" htmlFor="v-name">Name</label><input id="v-name" className="input" required value={venueForm.name} onChange={(e) => setVenueForm((f) => ({ ...f, name: e.target.value }))} /></div>
@@ -657,11 +669,11 @@ export default function AdminDashboard() {
             {events.length === 0 ? <Empty icon={CreditCard} title="No events" text="Events will appear here once created." /> : (
               <div style={{ display: 'grid', gap: 16 }}>
                 <EventSelect events={events} value={effectiveEventId} onChange={setSelectedEventId} />
-                {eventRowsError && <div className="db-notice warn">{eventRowsError}</div>}
-                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 140 }} /> : eventRows.length === 0 ? (
+                {eventRowsError && <div className="db-notice warn" role="alert">{eventRowsError}</div>}
+                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 140 }} /> : eventRowsError ? null : eventRows.length === 0 ? (
                   <Empty icon={CreditCard} title="No registrations" text="No bookings for this event yet." />
                 ) : (
-                  <div className="db-table-wrap">
+                  <TableScroll label="Registrations">
                     <table className="db-table">
                       <thead><tr><th>Reference</th><th>User ID</th><th>Qty</th><th>Total</th><th>Status</th><th>Action</th></tr></thead>
                       <tbody>
@@ -688,7 +700,7 @@ export default function AdminDashboard() {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </TableScroll>
                 )}
               </div>
             )}
@@ -700,7 +712,7 @@ export default function AdminDashboard() {
         <div className="db-panel">
           <div className="db-panel-header"><div><h2 className="db-panel-title">Demo payment records</h2><p className="db-panel-subtitle">Paid registrations across all events (simulated payments — registration-based ticketing is the system of record).</p></div></div>
           <div className="db-panel-body">
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 16 }}>
+            <div className="payment-filters" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 16 }}>
               <div style={{ flex: '1 1 220px', maxWidth: 320 }}>
                 <label className="field-label" htmlFor="pay-search">Search</label>
                 <input id="pay-search" className="input" placeholder="Reference, event or user email" value={paySearch} onChange={(e) => { setPaySearch(e.target.value); setPayPage(1) }} />
@@ -730,14 +742,16 @@ export default function AdminDashboard() {
                 <input id="pay-to" className="input" type="date" value={payTo} onChange={(e) => { setPayTo(e.target.value); setPayPage(1) }} />
               </div>
             </div>
-            <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 14 }}>
+            {!paymentsLoading && !paymentsError && <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 14 }}>
               {paymentsData.total} record(s) · Confirmed revenue in view: <strong style={{ color: 'var(--text)' }}>₹{Number(paymentsData.revenue_total || 0).toLocaleString('en-IN')}</strong>
-            </p>
-            {paymentsLoading ? <div className="db-skeleton" style={{ height: 160 }} /> : paymentsData.items.length === 0 ? (
+            </p>}
+            {paymentsLoading ? <div className="db-skeleton" style={{ height: 160 }} /> : paymentsError ? (
+              <div className="db-notice warn" role="alert">{paymentsError}</div>
+            ) : paymentsData.items.length === 0 ? (
               <Empty icon={CreditCard} title="No demo payments found" text="Adjust the filters, or wait for attendees to book paid events." />
             ) : (
               <>
-                <div className="db-table-wrap">
+                <TableScroll label="Demo payments">
                   <table className="db-table">
                     <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>User</th><th>Qty</th><th>Amount</th><th>Status</th></tr></thead>
                     <tbody>
@@ -754,7 +768,7 @@ export default function AdminDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'flex-end', marginTop: 14 }}>
                   <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={payPage <= 1} onClick={() => setPayPage((p) => Math.max(1, p - 1))}>Previous</button>
                   <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>Page {payPage} of {Math.max(1, paymentsData.pages)}</span>
@@ -773,11 +787,11 @@ export default function AdminDashboard() {
             {events.length === 0 ? <Empty icon={Ticket} title="No events" text="Tickets will appear here once issued." /> : (
               <div style={{ display: 'grid', gap: 16 }}>
                 <EventSelect events={events} value={effectiveEventId} onChange={setSelectedEventId} />
-                {eventRowsError && <div className="db-notice warn">{eventRowsError}</div>}
-                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 140 }} /> : eventRows.length === 0 ? (
+                {eventRowsError && <div className="db-notice warn" role="alert">{eventRowsError}</div>}
+                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 140 }} /> : eventRowsError ? null : eventRows.length === 0 ? (
                   <Empty icon={Ticket} title="No tickets" text="No tickets have been issued for this event yet." />
                 ) : (
-                  <div className="db-table-wrap">
+                  <TableScroll label="Tickets">
                     <table className="db-table">
                       <thead><tr><th>Ticket</th><th>Status</th><th>Issued</th><th>Checked in</th></tr></thead>
                       <tbody>
@@ -791,7 +805,7 @@ export default function AdminDashboard() {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </TableScroll>
                 )}
               </div>
             )}
@@ -809,17 +823,17 @@ export default function AdminDashboard() {
             {events.length === 0 ? <Empty icon={BarChart3} title="No events" text="Attendance reports will be available once events exist." /> : (
               <div style={{ display: 'grid', gap: 16 }}>
                 <EventSelect events={events} value={effectiveEventId} onChange={setSelectedEventId} />
-                {eventRowsError && <div className="db-notice warn">{eventRowsError}</div>}
+                {eventRowsError && <div className="db-notice warn" role="alert">{eventRowsError}</div>}
                 {attendanceSummary && (
                   <div className="db-stats-grid" style={{ marginBottom: 0 }}>
                     <StatCard icon={Ticket} label="Tickets issued" value={attendanceSummary.total_tickets ?? attendanceSummary.tickets_issued ?? eventRows.length} meta="For selected event" />
                     <StatCard icon={Users} label="Checked in" value={attendanceSummary.checked_in ?? '—'} meta="Attendees scanned in" tone="green" />
                   </div>
                 )}
-                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : eventRows.length === 0 ? (
+                {eventRowsLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : eventRowsError && !eventRows.length ? null : eventRows.length === 0 ? (
                   <Empty icon={BarChart3} title="No attendance records" text="Check-ins for this event will appear here." />
                 ) : (
-                  <div className="db-table-wrap">
+                  <TableScroll label="Attendance reports">
                     <table className="db-table">
                       <thead><tr><th>Ticket</th><th>Method</th><th>Status</th><th>Checked in</th><th>By (user ID)</th></tr></thead>
                       <tbody>
@@ -834,7 +848,7 @@ export default function AdminDashboard() {
                         ))}
                       </tbody>
                     </table>
-                  </div>
+                  </TableScroll>
                 )}
               </div>
             )}
@@ -850,8 +864,9 @@ export default function AdminDashboard() {
               <StatCard icon={Calendar} label="Events" value={loading ? '—' : stats.events} meta="From events API" />
               <StatCard icon={Users} label="Users" value={loading ? '—' : (stats.users ?? '—')} meta="Registered accounts" tone="green" />
               <StatCard icon={Building} label="Venues" value={loading ? '—' : stats.venues} meta="From venues API" tone="amber" />
-              <StatCard icon={CreditCard} label="Demo revenue" value={`₹${stats.revenue.toLocaleString('en-IN')}`} meta="Confirmed demo payments (current filter)" tone="blue" />
+              <StatCard icon={CreditCard} label="Demo revenue" value={paymentsLoading || paymentsError ? '—' : `₹${stats.revenue.toLocaleString('en-IN')}`} meta="Confirmed demo payments (current filter)" tone="blue" />
             </div>
+            {paymentsError && <div className="db-notice warn" role="alert">{paymentsError}</div>}
             {categoryChart.length === 0 ? (
               <Empty icon={BarChart3} title="No chart data" text="Events by category will chart here once events exist." />
             ) : (
@@ -859,11 +874,11 @@ export default function AdminDashboard() {
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={categoryChart}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                    <YAxis allowDecimals={false} />
-                    <Tooltip />
+                    <XAxis dataKey="name" stroke="var(--text-muted)" tick={{ fontSize: 11 }} />
+                    <YAxis stroke="var(--text-muted)" allowDecimals={false} />
+                    <Tooltip contentStyle={{ background: 'var(--surface)' }} />
                     <Legend />
-                    <Bar dataKey="events" fill="#7440E8" name="Events" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="events" fill="var(--primary)" name="Events" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -881,7 +896,7 @@ export default function AdminDashboard() {
               <div><span className="db-table-muted">Role</span><div><span className="db-badge purple" style={{ textTransform: 'capitalize' }}>{user?.role || 'admin'}</span></div></div>
               <div>
                 <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={checkAdmin}><Shield size={15} /> Verify admin authorization</button>
-                {adminCheck && <p style={{ marginTop: 10, fontSize: 14, color: 'var(--text-muted)' }}>{adminCheck}</p>}
+                {adminCheck && <p role="status" style={{ marginTop: 10, fontSize: 14, color: 'var(--text-muted)' }}>{adminCheck}</p>}
               </div>
               <p style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.7 }}>
                 Database, JWT and CORS settings are managed through server environment variables and are never shown here.

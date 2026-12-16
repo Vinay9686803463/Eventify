@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
 from app.models.registration import RegistrationStatus
 from app.models.ticket import TicketStatus
@@ -110,6 +110,14 @@ class TicketResponse(BaseModel):
     issued_at: datetime
     checked_in_at: datetime | None
     created_at: datetime
+
+
+class MyTicketResponse(TicketResponse):
+    # The ticket list already loads these relationships, including older
+    # bookings that are outside the dashboard's recent-activity window.
+    event_title: str | None = Field(
+        default=None, validation_alias=AliasPath("registration", "event", "title")
+    )
 
 
 class AvailabilityResponse(BaseModel):

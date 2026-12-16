@@ -39,6 +39,7 @@ export default function BookingConfirmationPage() {
   }, [registrationId])
 
   const downloadReceipt = async () => {
+    setDownloadError('')
     try {
       const res = await registrationsApi.receipt(registration.id)
       const blob = new Blob([res.data], { type: 'text/plain' })
@@ -56,6 +57,7 @@ export default function BookingConfirmationPage() {
   }
 
   const downloadTicket = async (ticketId) => {
+    setDownloadError('')
     setDownloadingId(ticketId)
     try {
       const res = await ticketsApi.downloadQr(ticketId, 'png')
@@ -78,7 +80,7 @@ export default function BookingConfirmationPage() {
   if (loading) {
     return (
       <div className="section">
-        <div className="container" style={{ maxWidth: 720 }}>
+        <div className="container" role="status" aria-label="Loading booking" style={{ maxWidth: 720 }}>
           <div className="skeleton" style={{ height: 320, borderRadius: 20 }} />
         </div>
       </div>
@@ -90,16 +92,22 @@ export default function BookingConfirmationPage() {
       <div className="section">
         <div className="container">
           <EmptyState
+            standalone
             title="Booking not found"
             message={error || 'We could not find this booking.'}
-            action={<Link to="/attendee" className="btn btn-primary">Go to My Tickets</Link>}
+            action={<Link to="/attendee?section=tickets" className="btn btn-primary">Go to My Tickets</Link>}
           />
         </div>
       </div>
     )
   }
 
-  const event = registration.event || {}
+  const event = registration.event || {
+    title: registration.event_title,
+    start_time: registration.event_start_time,
+    end_time: registration.event_end_time,
+    location: registration.event_location,
+  }
   const tickets = registration.tickets || []
   const confirmed = registration.status === 'confirmed'
 
@@ -111,12 +119,12 @@ export default function BookingConfirmationPage() {
             <CheckCircle size={34} />
           </div>
           <h1 style={{ fontSize: 30, fontWeight: 800, letterSpacing: '-0.02em', marginBottom: 8 }}>
-            {confirmed ? 'Booking confirmed!' : 'Booking received'}
+            {confirmed ? 'Booking confirmed!' : registration.status === 'pending' ? 'Booking received' : `Booking ${registration.status}`}
           </h1>
           <p style={{ color: 'var(--text-muted)', maxWidth: 520, margin: '0 auto', lineHeight: 1.7 }}>
             {confirmed
               ? 'Your tickets are ready. Show the QR code on each ticket at entry.'
-              : `Booking status: ${registration.status}. Your tickets will appear once payment is confirmed.`}
+              : registration.status === 'pending' ? 'Your tickets will appear once payment is confirmed.' : 'This booking is no longer active.'}
           </p>
         </div>
 
@@ -146,11 +154,11 @@ export default function BookingConfirmationPage() {
           <div className="booking-row">
             <span style={{ color: 'var(--text-muted)' }}>Payment status</span>
             <span className={`db-badge ${confirmed ? 'green' : 'purple'}`} style={{ textTransform: 'capitalize' }}>
-              {Number(registration.total_amount) === 0 ? 'Free — confirmed' : registration.status}
+              {confirmed && Number(registration.total_amount) === 0 ? 'Free — confirmed' : registration.status}
             </span>
           </div>
           <div className="booking-total">
-            <span>Total paid</span>
+            <span>{confirmed ? 'Total paid' : 'Booking amount'}</span>
             <span style={{ color: 'var(--primary)', fontSize: 22 }}>{inr(registration.total_amount)}</span>
           </div>
         </div>
@@ -168,7 +176,7 @@ export default function BookingConfirmationPage() {
                     <div style={{ fontWeight: 700 }}>{t.ticket_number}</div>
                     <div style={{ fontSize: 13, color: 'var(--text-muted)', textTransform: 'capitalize' }}>Status: {String(t.status || '').replace('_', ' ')}</div>
                   </div>
-                  <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadTicket(t.id)} disabled={downloadingId === t.id}>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadTicket(t.id)} disabled={downloadingId === t.id || t.status === 'void'} aria-description={t.ticket_number}>
                     <Download size={15} /> {downloadingId === t.id ? 'Preparing…' : 'Download Ticket'}
                   </button>
                 </div>
@@ -178,14 +186,14 @@ export default function BookingConfirmationPage() {
         )}
 
         {downloadError && (
-          <div className="alert alert-error" style={{ marginTop: 16, display: 'flex', gap: 8 }}>
+          <div className="alert alert-error" role="alert" style={{ marginTop: 16, display: 'flex', gap: 8 }}>
             <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{downloadError}</span>
           </div>
         )}
 
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center', marginTop: 28 }}>
           <button type="button" className="btn btn-outline" onClick={downloadReceipt}><Receipt size={16} /> Download Receipt</button>
-          <Link to="/attendee" className="btn btn-primary">View My Tickets <ArrowRight size={16} /></Link>
+          <Link to="/attendee?section=tickets" className="btn btn-primary">View My Tickets <ArrowRight size={16} /></Link>
           <Link to="/explore" className="btn btn-outline">Return to Events</Link>
         </div>
       </div>

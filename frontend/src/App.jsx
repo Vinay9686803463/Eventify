@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Navbar from './components/layout/Navbar'
@@ -25,7 +25,7 @@ const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboardPage'))
 
 function PageLoader() {
   return (
-    <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+    <div role="status" style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
       Loading...
     </div>
   )
@@ -88,15 +88,26 @@ function SessionExpiredBanner() {
 function SiteLayout({ children }) {
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main">Skip to content</a>
       <Navbar />
       <SessionExpiredBanner />
-      <main className="main-content">{children}</main>
+      <main className="main-content" id="main" tabIndex={-1}>{children}</main>
       <Footer />
     </div>
   )
 }
 
 export default function App() {
+  const { pathname } = useLocation()
+  const previousPath = useRef(pathname)
+  useEffect(() => {
+    if (previousPath.current !== pathname) {
+      previousPath.current = pathname
+      document.getElementById('main')?.focus({ preventScroll: true })
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+  }, [pathname])
+
   return (
     <ErrorBoundary>
       <Routes>

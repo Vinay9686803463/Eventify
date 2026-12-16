@@ -69,8 +69,8 @@ export default function RegisterPage() {
           <p>Join Eventify to discover events and start booking unforgettable experiences.</p>
         </div>
 
-        {error && <div className="alert alert-error" style={{ marginBottom: 18 }}>{error}</div>}
-        {success && <div className="alert alert-success" style={{ marginBottom: 18 }}>{success}</div>}
+        {error && <div className="alert alert-error" role="alert" style={{ marginBottom: 18 }}>{error}</div>}
+        {success && <div className="alert alert-success" role="status" style={{ marginBottom: 18 }}>{success}</div>}
 
         <form className="auth-form" onSubmit={handleSubmit} noValidate>
           <div>
@@ -127,7 +127,7 @@ export default function RegisterPage() {
                 type="button"
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                style={{ position: 'absolute', right: 12, top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', display: 'flex' }}
+                className="password-toggle"
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>

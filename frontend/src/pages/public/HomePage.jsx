@@ -5,7 +5,8 @@ import {
   CalendarDays, Tag, Building2, Radio, ArrowRight, Mic2, Briefcase,
   Trophy, Palette, GraduationCap, HeartPulse, PartyPopper, Wrench
 } from 'lucide-react'
-import { eventsApi, categoriesApi, favoritesApi } from '../../api/client'
+import { eventsApi, categoriesApi } from '../../api/client'
+import useFavorites from './useFavorites'
 import { useAuth } from '../../context/AuthContext'
 import EventCard from '../../components/EventCard'
 import LiveEventCard from '../../components/LiveEventCard'
@@ -61,7 +62,7 @@ export default function HomePage() {
   const [loadNotice, setLoadNotice] = useState('')
   const [apiCategoryCount, setApiCategoryCount] = useState(null)
   const [dataReady, setDataReady] = useState(false)
-  const [favorites, setFavorites] = useState({})
+  const { favorites, favoriteBusy, favoriteError, toggleFavorite } = useFavorites()
 
   const [search, setSearch] = useState('')
   const [city, setCity] = useState('')
@@ -76,18 +77,10 @@ export default function HomePage() {
       setLoading(true)
       setLoadNotice('')
       try {
-        const [eventsRes, categoriesRes, favRes] = await Promise.allSettled([
+        const [eventsRes, categoriesRes] = await Promise.allSettled([
           eventsApi.list({ status: 'published', page_size: 100 }),
           categoriesApi.list(),
-          user ? favoritesApi.list() : Promise.resolve(null),
         ])
-        if (favRes.status === 'fulfilled' && favRes.value?.data) {
-          const seeded = {}
-          for (const f of normalizeList(favRes.value.data)) {
-            if (f.event_id != null) seeded[f.event_id] = true
-          }
-          setFavorites(seeded)
-        }
         if (!mounted) return
         setDataReady(true)
         if (eventsRes.status === 'fulfilled') {
@@ -113,7 +106,7 @@ export default function HomePage() {
     }
     loadEvents()
     return () => { mounted = false }
-  }, [user, reloadKey])
+  }, [reloadKey])
 
   const realEvents = events
   const displayEvents = events
@@ -167,23 +160,10 @@ export default function HomePage() {
     navigate(`/explore?${params.toString()}`)
   }
 
-  const toggleFavorite = async (event) => {
-    const id = event?.id
-    if (id === undefined || id === null) return
-    const currentlyFav = !!favorites[id]
-    setFavorites((prev) => ({ ...prev, [id]: !currentlyFav }))
-    if (user) {
-      try {
-        if (currentlyFav) await favoritesApi.remove(id)
-        else await favoritesApi.add(id)
-      } catch {
-        setFavorites((prev) => ({ ...prev, [id]: currentlyFav }))
-      }
-    }
-  }
-
   return (
     <>
+      {loading && <span className="sr-only" role="status">Loading events…</span>}
+      {favoriteError && <div className="alert alert-error" role="alert">{favoriteError}</div>}
       {/* HERO */}
       <section className="hero">
         <img className="hero-bg" src={heroImage} alt="Audience enjoying a live event with colorful stage lighting" />
@@ -332,7 +312,7 @@ export default function HomePage() {
               <h2 className="section-title">Featured Events</h2>
               <p className="section-subtitle">Discover popular events and experiences worth planning for.</p>
               {loadNotice && (
-                <p style={{ marginTop: 10, fontSize: 13, color: '#B45309', fontWeight: 500 }}>
+                <p role="alert" style={{ marginTop: 10, fontSize: 13, color: 'var(--warning)', fontWeight: 500 }}>
                   {loadNotice}{' '}
                   <button type="button" onClick={() => setReloadKey((k) => k + 1)} disabled={loading} style={{ color: 'var(--primary)', fontWeight: 700, textDecoration: 'underline' }}>
                     {loading ? 'Retrying…' : 'Try again'}
@@ -352,6 +332,7 @@ export default function HomePage() {
                   key={event.id}
                   event={event}
                   isFavorite={!!favorites[event.id]}
+                  favoriteBusy={favoriteBusy(event.id)}
                   onToggleFavorite={toggleFavorite}
                 />
               ))}
@@ -392,6 +373,7 @@ export default function HomePage() {
                   key={`upcoming-${event.id}`}
                   event={event}
                   isFavorite={!!favorites[event.id]}
+                  favoriteBusy={favoriteBusy(event.id)}
                   onToggleFavorite={toggleFavorite}
                 />
               ))}
@@ -470,7 +452,7 @@ export default function HomePage() {
               <p className="cta-text">Create, manage and promote your events with Eventify. Reach the right audience and handle registrations with ease.</p>
             </div>
             <div className="cta-actions">
-              <Link to="/register" className="btn btn-white" style={{ padding: '14px 28px', fontSize: 16 }}>
+              <Link to={user ? '/organizer?section=create' : '/register'} className="btn btn-white" style={{ padding: '14px 28px', fontSize: 16 }}>
                 Create an Event <ArrowRight size={18} />
               </Link>
             </div>

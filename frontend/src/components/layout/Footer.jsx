@@ -22,10 +22,10 @@ const footerLinks = {
     { label: 'Food & Drink', to: '/explore?category=food-drink' },
   ],
   organizers: [
-    { label: 'Create an Event', to: '/login' },
+    { label: 'Create an Event', to: '/organizer?section=create' },
     { label: 'Organizer Dashboard', to: '/organizer' },
-    { label: 'Registration Management', to: '/organizer' },
-    { label: 'Ticketing', to: '/organizer' },
+    { label: 'Registration Management', to: '/organizer?section=registrations' },
+    { label: 'Ticketing', to: '/organizer?section=tickets' },
   ],
 }
 
@@ -39,8 +39,8 @@ export default function Footer() {
   const accountLinks = user
     ? [
         { label: 'My Dashboard', to: dashboardPath },
-        { label: 'My Bookings', to: '/attendee' },
-        { label: 'My Tickets', to: '/attendee' },
+        { label: 'My Bookings', to: '/attendee?section=bookings' },
+        { label: 'My Tickets', to: '/attendee?section=tickets' },
         { label: 'Profile', to: '/attendee/profile' },
       ]
     : [

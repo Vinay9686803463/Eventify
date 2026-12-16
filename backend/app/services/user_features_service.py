@@ -179,6 +179,11 @@ def _registration_summary(reg: Registration) -> dict:
                 "id": event.id,
                 "title": event.title,
                 "start_time": _iso(event.start_time),
+                "venue": (
+                    {"name": event.venue.name, "city": event.venue.city}
+                    if event.venue is not None
+                    else None
+                ),
             }
             if event is not None
             else None
@@ -259,7 +264,7 @@ def get_dashboard_summary(db: Session, *, user: User) -> dict:
         _registration_summary(reg)
         for reg in db.scalars(
             select(Registration)
-            .options(joinedload(Registration.event))
+            .options(joinedload(Registration.event).joinedload(Event.venue))
             .where(Registration.user_id == user.id)
             .order_by(Registration.created_at.desc(), Registration.id.desc())
             .limit(5)

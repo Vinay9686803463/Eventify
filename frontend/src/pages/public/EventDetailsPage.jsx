@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { eventsApi, reviewsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
+import useFavorites from './useFavorites'
 import EmptyState from '../../components/ui/EmptyState'
 import {
   formatDateRange, formatEventDate, getEventImage,
@@ -58,7 +59,7 @@ function Stars({ value }) {
   return (
     <span role="img" aria-label={`Rated ${value} out of 5`} style={{ display: 'inline-flex', gap: 2 }}>
       {[1, 2, 3, 4, 5].map((s) => (
-        <Star key={s} size={15} color={s <= Math.round(value) ? '#D97706' : '#CBD5E1'} fill={s <= Math.round(value) ? '#D97706' : 'none'} />
+        <Star key={s} size={15} color={s <= Math.round(value) ? 'var(--warning)' : 'var(--text-muted)'} fill={s <= Math.round(value) ? 'currentColor' : 'none'} />
       ))}
     </span>
   )
@@ -69,6 +70,7 @@ function ReviewsSection({ event, user }) {
   const [summary, setSummary] = useState(null)
   const [loading, setLoading] = useState(true)
   const [rating, setRating] = useState(5)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -85,6 +87,7 @@ function ReviewsSection({ event, user }) {
           reviewsApi.summary(event.id),
         ])
         if (!mounted) return
+        setLoadFailed(listRes.status === 'rejected')
         if (listRes.status === 'fulfilled') setReviews(normalizeList(listRes.value?.data))
         if (sumRes.status === 'fulfilled') setSummary(sumRes.value?.data || null)
       } finally {
@@ -144,8 +147,11 @@ function ReviewsSection({ event, user }) {
         </p>
       )}
 
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
       {loading ? (
-        <div className="skeleton skeleton-line" style={{ width: '70%', height: 18 }} />
+        <div className="skeleton skeleton-line" role="status" aria-label="Loading reviews" style={{ width: '70%', height: 18 }} />
+      ) : loadFailed ? (
+        <div className="alert alert-error" role="alert">Could not load reviews. <button type="button" onClick={() => { setLoading(true); setRefreshKey(k => k + 1) }}>Retry</button></div>
       ) : reviews.length === 0 ? (
         <p style={{ color: 'var(--text-muted)' }}>No reviews yet. Attendees with a confirmed booking can share the first one.</p>
       ) : (
@@ -169,30 +175,18 @@ function ReviewsSection({ event, user }) {
         </div>
       )}
 
-      {user && (!myReview || editing) && (
+      {user && !loading && !loadFailed && (!myReview || editing) && (
         <form onSubmit={submit} style={{ display: 'grid', gap: 12, borderTop: '1px solid var(--border-light)', paddingTop: 18 }}>
           <p style={{ fontWeight: 600 }}>{editing ? 'Edit your review' : 'Write a review'}</p>
-          {error && (
-            <div className="alert alert-error" style={{ display: 'flex', gap: 8 }}>
-              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              <span>{error}</span>
-            </div>
-          )}
           <div>
             <span className="field-label">Your rating</span>
             <div style={{ display: 'flex', gap: 4 }} role="radiogroup" aria-label="Rating">
               {[1, 2, 3, 4, 5].map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  role="radio"
-                  aria-checked={rating === s}
-                  aria-label={`${s} star${s > 1 ? 's' : ''}`}
-                  onClick={() => setRating(s)}
-                  style={{ padding: 4, borderRadius: 8 }}
-                >
-                  <Star size={22} color={s <= rating ? '#D97706' : '#CBD5E1'} fill={s <= rating ? '#D97706' : 'none'} />
-                </button>
+                <label className="rating-option" key={s}>
+                  <input type="radio" name="rating" value={s} checked={rating === s}
+                    aria-label={`${s} star${s > 1 ? 's' : ''}`} onChange={() => setRating(s)} />
+                  <Star size={22} color={s <= rating ? 'var(--warning)' : 'var(--text-muted)'} fill={s <= rating ? 'currentColor' : 'none'} />
+                </label>
               ))}
             </div>
           </div>
@@ -231,7 +225,8 @@ export default function EventDetailsPage() {
   const [notice, setNotice] = useState('')
   const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [fav, setFav] = useState(false)
+  const { favorites, favoriteBusy, favoriteError, toggleFavorite } = useFavorites()
+  const fav = !!favorites[event?.id]
 
   const [selectedTypeId, setSelectedTypeId] = useState(null)
   const [quantity, setQuantity] = useState(1)
@@ -370,7 +365,7 @@ export default function EventDetailsPage() {
   if (loading) {
     return (
       <div className="section">
-        <div className="container">
+        <div className="container" role="status" aria-label="Loading event">
           <div className="skeleton" style={{ height: 420, borderRadius: 24, marginBottom: 24 }} />
           <div className="skeleton skeleton-line" style={{ width: '40%', height: 28, marginBottom: 12 }} />
           <div className="skeleton skeleton-line" style={{ width: '60%', height: 18 }} />
@@ -384,6 +379,7 @@ export default function EventDetailsPage() {
       <div className="section">
         <div className="container">
           <EmptyState
+            standalone
             title={error === 'Event not found.' ? 'Event not found' : 'Unable to load event'}
             message={error || 'This event could not be found.'}
             action={<Link to="/explore" className="btn btn-primary">Browse events</Link>}
@@ -419,7 +415,7 @@ export default function EventDetailsPage() {
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 10 }}>
-                <button type="button" className="icon-btn" aria-label="Save event" aria-pressed={fav} onClick={() => setFav((v) => !v)} style={fav ? { color: '#E11D48', borderColor: '#FECDD3', background: '#FFF1F2' } : undefined}>
+                <button type="button" className="icon-btn" aria-label="Save event" aria-pressed={fav} aria-disabled={favoriteBusy(event.id)} onClick={() => toggleFavorite(event)} style={fav ? { color: 'var(--danger)', borderColor: 'currentColor' } : undefined}>
                   <Heart size={18} fill={fav ? 'currentColor' : 'none'} />
                 </button>
                 <button type="button" className="icon-btn" aria-label="Share event" onClick={handleShare}>
@@ -431,7 +427,8 @@ export default function EventDetailsPage() {
               </div>
             </div>
 
-            {notice && <div className="alert alert-info" style={{ marginTop: 20 }}>{notice}</div>}
+            {favoriteError && <div className="alert alert-error" role="alert">{favoriteError}</div>}
+            {notice && <div className="alert alert-info" role="status" style={{ marginTop: 20 }}>{notice}</div>}
 
             <div className="detail-meta-grid">
               <div className="detail-meta-item">
@@ -492,7 +489,7 @@ export default function EventDetailsPage() {
                 <Loader2 size={16} className="animate-spin" /> Loading ticket options…
               </p>
             ) : typesError ? (
-              <div className="alert alert-error" style={{ marginTop: 20, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+              <div className="alert alert-error" role="alert" style={{ marginTop: 20, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
                 <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>{typesError}</span>
               </div>
@@ -511,15 +508,15 @@ export default function EventDetailsPage() {
                         style={{
                           textAlign: 'left', width: '100%', padding: '12px 14px', borderRadius: 12,
                           border: `1px solid ${selected ? 'var(--primary)' : 'var(--border)'}`,
-                          background: selected ? 'var(--lavender)' : '#fff',
+                          background: selected ? 'var(--lavender)' : 'var(--surface)',
                           display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12,
                         }}
                       >
                         <span>
                           <span style={{ display: 'block', fontWeight: 600, fontSize: 15 }}>{t.name}</span>
-                          {t.description && <span style={{ display: 'block', fontSize: 13, color: '#4B5563', marginTop: 2 }}>{t.description}</span>}
+                          {t.description && <span style={{ display: 'block', fontSize: 13, color: 'var(--text-muted)', marginTop: 2 }}>{t.description}</span>}
                         </span>
-                        <span style={{ fontWeight: 700, color: unitPrice && Number(t.price) === 0 ? '#059669' : 'var(--text)', whiteSpace: 'nowrap' }}>
+                        <span style={{ fontWeight: 700, color: Number(t.price) === 0 ? 'var(--success)' : 'var(--text)', whiteSpace: 'nowrap' }}>
                           {inr(t.price)}
                         </span>
                       </button>
@@ -561,7 +558,7 @@ export default function EventDetailsPage() {
             </div>
 
             {actionError && (
-              <div className="alert alert-error" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+              <div className="alert alert-error" role="alert" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
                 <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>{actionError}</span>
               </div>

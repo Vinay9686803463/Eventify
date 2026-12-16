@@ -11,7 +11,7 @@ from app.core.api_responses import (
 )
 from app.core.dependencies import CurrentUser, DatabaseSession
 from app.schemas.attendance import TicketQRResponse
-from app.schemas.registration import TicketResponse
+from app.schemas.registration import MyTicketResponse, TicketResponse
 from app.services import attendance_service
 from app.services.qr_service import qr_png_bytes, qr_svg_text
 from app.services.registration_service import get_ticket, list_my_tickets
@@ -19,7 +19,7 @@ from app.services.registration_service import get_ticket, list_my_tickets
 router = APIRouter(prefix="/tickets", tags=["Tickets"])
 
 
-@router.get("/me", response_model=list[TicketResponse], summary="List my tickets")
+@router.get("/me", response_model=list[MyTicketResponse], summary="List my tickets")
 def my_tickets_endpoint(db: DatabaseSession, user: CurrentUser):
     return list_my_tickets(db, user=user)
 

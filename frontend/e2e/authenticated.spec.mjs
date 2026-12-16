@@ -19,6 +19,9 @@ async function shot(page, name) {
   await page.screenshot({ path: `${SHOTS}${name}.png` }).catch(() => {});
 }
 async function launch() {
+  if (process.env.E2E_CHROMIUM_PATH) {
+    return chromium.launch({ executablePath: process.env.E2E_CHROMIUM_PATH, chromiumSandbox: true });
+  }
   try { return await chromium.launch(); } catch {
     const exe = execSync("find ~/.cache/ms-playwright -name chrome -type f | head -1").toString().trim();
     return chromium.launch({ executablePath: exe });
@@ -316,8 +319,8 @@ const sidx = sopts.findIndex((t) => t.includes('Winter Light Festival'));
 if (sidx >= 0) await scanEvent.selectOption({ index: sidx });
 await opage.waitForTimeout(600);
 await opage.locator('input[type="file"]').setInputFiles(process.env.E2E_QR_FIXTURE_PATH || '/tmp/opencode/qr-fixture.png');
-await opage.waitForTimeout(2500);
-const tokenVal = await opage.getByLabel(/QR token/i).inputValue().catch(() => '');
+await opage.waitForFunction(() => document.querySelector('#scan-token')?.value || document.querySelector('#qr-reader + [role="alert"]'));
+const tokenVal = await opage.getByLabel(/QR token/i).inputValue();
 check('QR image upload decoded token', tokenVal.length > 20, `len=${tokenVal.length}`);
 const verifyBtn = opage.getByRole('button', { name: /verify ticket/i });
 await verifyBtn.waitFor({ state: 'visible' });

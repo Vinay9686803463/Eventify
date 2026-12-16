@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Bell,
   Calendar,
@@ -14,6 +14,8 @@ import {
   User,
 } from 'lucide-react'
 import DashboardLayout from '../../components/layout/DashboardLayout'
+import useDashboardSection from '../../components/layout/useDashboardSection'
+import TableScroll from '../../components/ui/TableScroll'
 import {
   dashboardApi,
   favoritesApi,
@@ -52,7 +54,7 @@ function StatCard({ icon: Icon, label, value, meta, tone }) {
 
 function Empty({ icon: Icon, title, text, action }) {
   return (
-    <div className="db-empty">
+    <div className="db-empty" role="status">
       <div className="db-empty-icon"><Icon size={24} /></div>
       <h3 className="db-empty-title">{title}</h3>
       <p className="db-empty-text">{text}</p>
@@ -61,44 +63,49 @@ function Empty({ icon: Icon, title, text, action }) {
   )
 }
 
+const listLoaders = {
+  registrations: registrationsApi.myRegistrations,
+  bookings: registrationsApi.myRegistrations,
+  payments: registrationsApi.myRegistrations,
+  tickets: ticketsApi.myTickets,
+  saved: favoritesApi.list,
+  notifications: notificationsApi.list,
+}
+
 export default function AttendeeDashboard() {
   const { user } = useAuth()
-  const [params] = useSearchParams()
-  const target = params.get('section')
-  const [section, setSection] = useState(['tickets', 'bookings'].includes(target) ? target : 'overview')
+  const [section, setSection] = useDashboardSection(NAV.filter(item => !['explore', 'profile'].includes(item.key)))
   const [now] = useState(Date.now)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [summary, setSummary] = useState(null)
   const [recent, setRecent] = useState({ registrations: [], tickets: [] })
-  const [allRegistrations, setRegistrations] = useState([])
-  const [allTickets, setTickets] = useState([])
+  const [list, setList] = useState(null)
   // A slower overview response must not truncate a full list opened by email.
-  const registrations = section === 'overview' ? recent.registrations : allRegistrations
-  const tickets = section === 'overview' ? recent.tickets : allTickets
+  const rows = list?.section === section ? list.rows : []
+  const registrations = section === 'overview' ? recent.registrations : rows
+  const tickets = section === 'overview' ? recent.tickets : rows
   const [recommended, setRecommended] = useState([])
-  const [eventTitles, setEventTitles] = useState({})
   const [downloadingId, setDownloadingId] = useState(null)
   const [downloadError, setDownloadError] = useState('')
-  const [favorites, setFavorites] = useState([])
-  const [sectionErrors, setSectionErrors] = useState({})
-  const [favoritesLoaded, setFavoritesLoaded] = useState(false)
-  const [notifications, setNotifications] = useState([])
+  const favorites = rows
+  const [recentNotifications, setRecentNotifications] = useState([])
+  const notifications = section === 'notifications' ? rows : recentNotifications
   const [confirmingCancelId, setConfirmingCancelId] = useState(null)
   const [cancelBusyId, setCancelBusyId] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
-  const loadSeq = useRef(0)
+  const listLoading = Boolean(listLoaders[section]) && (list?.section !== section || list?.key !== refreshKey)
+  const listFailed = !listLoading && list?.section === section && list.failed
 
   useEffect(() => {
     let mounted = true
-    const seq = ++loadSeq.current
     async function load() {
       setLoading(true)
       setError('')
       try {
         const res = await dashboardApi.summary()
 
-        if (!mounted || seq !== loadSeq.current) return
+        if (!mounted) return
 
         const data = res?.data || {}
         const stats = data.stats || {}
@@ -106,74 +113,40 @@ export default function AttendeeDashboard() {
 
         const regs = data.recent_registrations || []
         setRecent({ registrations: regs, tickets: data.recent_tickets || [] })
-        const titles = {}
-        for (const r of regs) {
-          const ev = r.event || {}
-          if (ev.id) titles[ev.id] = ev.title || ''
-        }
-        setEventTitles((prev) => ({ ...prev, ...titles }))
 
         setRecommended((data.recommended_events || []).slice(0, 4))
-        setNotifications(data.notifications || [])
+        setRecentNotifications(data.notifications || [])
       } catch {
-        setError('Could not load your dashboard data right now. Please try again.')
+        if (mounted) setError('Could not load your dashboard data right now. Please try again.')
       } finally {
-        if (mounted && seq === loadSeq.current) setLoading(false)
+        if (mounted) setLoading(false)
       }
     }
     load()
     return () => { mounted = false }
   }, [refreshKey])
 
-  // Lazily load favorites only when the saved section is opened.
+  // Section requests must not invalidate the independent overview request.
   useEffect(() => {
-    if (section !== 'saved' || favoritesLoaded) return
+    const load = listLoaders[section]
+    if (!load) return
     let mounted = true
-    let seq = ++loadSeq.current
-    favoritesApi.list()
+    load()
       .then((res) => {
-        if (!mounted || seq !== loadSeq.current) return
-        setFavorites(res?.data || [])
-        setFavoritesLoaded(true)
+        if (!mounted) return
+        const rows = normalizeList(res?.data)
+        if (section === 'notifications') setRecentNotifications(rows)
+        setList({ section, key: refreshKey, rows })
       })
       .catch(() => {
-        if (mounted && seq === loadSeq.current) {
-          setSectionErrors((prev) => ({ ...prev, favorites: 'Saved events could not be loaded.' }))
-          setFavoritesLoaded(true)
-        }
+        if (mounted) setList({ section, key: refreshKey, rows: [], failed: true })
       })
     return () => { mounted = false }
-  }, [section, favoritesLoaded])
-
-  // Lazy section loads: full lists are fetched only when their section
-  // opens (the summary endpoint supplies counts + recents for overview).
-  useEffect(() => {
-    if (section === 'registrations' || section === 'bookings' || section === 'payments') {
-      let mounted = true
-      registrationsApi.myRegistrations()
-        .then((res) => { if (mounted) setRegistrations(normalizeList(res?.data)) })
-        .catch(() => { if (mounted) setRegistrations([]) })
-      return () => { mounted = false }
-    }
-    if (section === 'tickets') {
-      let mounted = true
-      ticketsApi.myTickets()
-        .then((res) => { if (mounted) setTickets(normalizeList(res?.data)) })
-        .catch(() => { if (mounted) setTickets([]) })
-      return () => { mounted = false }
-    }
-    if (section === 'notifications') {
-      let mounted = true
-      notificationsApi.list()
-        .then((res) => { if (mounted) setNotifications(normalizeList(res?.data)) })
-        .catch(() => { if (mounted) setNotifications([]) })
-      return () => { mounted = false }
-    }
-    return undefined
   }, [section, refreshKey])
 
 
-  const upcoming = registrations.filter((r) => {
+  const upcoming = recent.registrations.filter((r) => {
+    if (r.status === 'cancelled' || r.status === 'expired') return false
     const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
     const t = d ? new Date(d).getTime() : NaN
     return Number.isNaN(t) ? true : t >= now
@@ -193,6 +166,7 @@ export default function AttendeeDashboard() {
   }
 
   const downloadReceipt = async (registration) => {
+    setDownloadError('')
     try {
       const res = await registrationsApi.receipt(registration.id)
       const blob = new Blob([res.data], { type: 'text/plain' })
@@ -269,12 +243,14 @@ export default function AttendeeDashboard() {
       navItems={navItems}
       actions={section !== 'explore' ? <Link to="/explore" className="db-btn db-btn-primary">Explore events</Link> : <Link to="/explore" className="db-btn db-btn-primary">Browse events</Link>}
     >
-      {error && (
-        <div className="db-notice warn" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span>{error}</span>
+      {(error || listFailed) && (
+        <div className="db-notice warn" role="alert" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>{listFailed ? `${title} could not be loaded.` : error}</span>
           <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => setRefreshKey((k) => k + 1)}>Retry</button>
         </div>
       )}
+      {downloadError && <div className="db-notice warn" role="alert">{downloadError}</div>}
+      {(listLoading || (section === 'overview' && loading)) && <span className="sr-only" role="status">Loading {title}…</span>}
 
       {section === 'overview' && (
         <>
@@ -363,10 +339,10 @@ export default function AttendeeDashboard() {
               <Link to="/explore" className="db-btn db-btn-ghost db-btn-sm">Explore all</Link>
             </div>
             <div className="db-panel-body">
-              {recommended.length === 0 ? (
+              {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : recommended.length === 0 ? (
                 <Empty icon={Compass} title="No recommendations yet" text="Published events will appear here once they are available." action={<Link to="/explore" className="db-btn db-btn-outline db-btn-sm">Browse events</Link>} />
               ) : (
-                <div className="db-table-wrap">
+                <TableScroll label="Recommended events">
                   <table className="db-table">
                     <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th><th>Action</th></tr></thead>
                     <tbody>
@@ -381,7 +357,7 @@ export default function AttendeeDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               )}
             </div>
           </div>
@@ -394,25 +370,25 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">My registrations</h2><p className="db-panel-subtitle">Events you have registered for.</p></div>
           </div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : registrations.length === 0 ? (
+            {listLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : listFailed ? null : registrations.length === 0 ? (
               <Empty icon={CalendarCheck2} title="No registrations yet" text="When you register for events, they’ll show up here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Explore events</Link>} />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="My registrations">
                 <table className="db-table">
                   <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
                     {registrations.map((r) => (
                       <tr key={r.id}>
-                        <td className="db-table-primary">{r.event?.title || eventTitles[r.event_id] || r.event_title || 'Event'}</td>
+                        <td className="db-table-primary">{r.event?.title || r.event_title || 'Event'}</td>
                         <td>{formatEventDate(r.event?.start_time || r.event?.start_datetime || r.event_start_time)}</td>
-                        <td className="db-table-muted">{getEventLocation(r.event || r)}</td>
+                        <td className="db-table-muted">{r.event_location || getEventLocation(r.event || r)}</td>
                         <td><span className={`db-badge ${r.status === 'cancelled' ? 'red' : 'green'}`}>{r.status || 'registered'}</span></td>
                         <td>{renderCancelAction(r)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -424,18 +400,17 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">My tickets</h2><p className="db-panel-subtitle">Your issued tickets and check-in status.</p></div>
           </div>
           <div className="db-panel-body">
-            {downloadError && <div className="db-notice warn" style={{ marginBottom: 16 }}>{downloadError}</div>}
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : tickets.length === 0 ? (
+            {listLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : listFailed ? null : tickets.length === 0 ? (
               <Empty icon={Ticket} title="No tickets yet" text="Tickets will appear here after you register for an event." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Find events</Link>} />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="My tickets">
                 <table className="db-table">
                   <thead><tr><th>Ticket</th><th>Event</th><th>Status</th><th>Issued</th><th>QR</th></tr></thead>
                   <tbody>
                     {tickets.map((t) => (
                       <tr key={t.id}>
                         <td className="db-table-primary">{t.ticket_code || t.ticket_number || `#${t.id}`}</td>
-                        <td>{t.event?.title || t.event_title || recent.tickets.find((item) => item.id === t.id)?.event_title || allRegistrations.find((r) => r.id === t.registration_id)?.event_title || '—'}</td>
+                        <td>{t.event?.title || t.event_title || recent.tickets.find(item => item.id === t.id)?.event_title || '—'}</td>
                         <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.status || 'active'}</span></td>
                         <td className="db-table-muted">{t.created_at ? formatEventDate(t.created_at) : '—'}</td>
                         <td>
@@ -447,7 +422,7 @@ export default function AttendeeDashboard() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -459,17 +434,17 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">My bookings</h2><p className="db-panel-subtitle">All your event bookings and their current status.</p></div>
           </div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : registrations.length === 0 ? (
+            {listLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : listFailed ? null : registrations.length === 0 ? (
               <Empty icon={Ticket} title="No bookings yet" text="When you book tickets, they will appear here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Explore events</Link>} />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="My bookings">
                 <table className="db-table">
                   <thead><tr><th>Booking</th><th>Event</th><th>Tickets</th><th>Total</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
                     {registrations.map((r) => (
                       <tr key={r.id}>
                         <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
-                        <td>{r.event?.title || r.event_title || eventTitles[r.event_id] || 'Event'}</td>
+                        <td>{r.event?.title || r.event_title || 'Event'}</td>
                         <td>{r.quantity || 1}</td>
                         <td>{Number(r.total_amount) === 0 ? 'Free' : `₹${Number(r.total_amount || 0).toLocaleString('en-IN')}`}</td>
                         <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>
@@ -478,7 +453,7 @@ export default function AttendeeDashboard() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -490,17 +465,17 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">Payment history</h2><p className="db-panel-subtitle">Demo payments for your bookings. No real charges are made.</p></div>
           </div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : registrations.filter((r) => Number(r.total_amount) > 0).length === 0 ? (
+            {listLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : listFailed ? null : registrations.filter((r) => Number(r.total_amount) > 0).length === 0 ? (
               <Empty icon={CreditCard} title="No payments yet" text="Completed demo payments for paid events will appear here." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Explore events</Link>} />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="Payment history">
                 <table className="db-table">
                   <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
                     {registrations.filter((r) => Number(r.total_amount) > 0).map((r) => (
                       <tr key={r.id}>
                         <td>{r.registered_at ? formatEventDate(r.registered_at) : '—'}</td>
-                        <td>{r.event?.title || eventTitles[r.event_id] || 'Event'}</td>
+                        <td>{r.event?.title || r.event_title || 'Event'}</td>
                         <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
                         <td>₹{Number(r.total_amount || 0).toLocaleString('en-IN')}</td>
                         <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>
@@ -509,7 +484,7 @@ export default function AttendeeDashboard() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -521,15 +496,14 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">Saved events</h2><p className="db-panel-subtitle">Events you saved with the heart icon.</p></div>
           </div>
           <div className="db-panel-body">
-            {sectionErrors.favorites && <div className="db-notice warn" style={{ marginBottom: 16 }}>{sectionErrors.favorites}</div>}
-            {!favoritesLoaded && section === 'saved' ? (
+            {listLoading ? (
               <div style={{ display: 'grid', gap: 12 }}>
                 {[1,2,3].map(i => <div key={i} className="db-skeleton" style={{ height: 56 }} />)}
               </div>
-            ) : favorites.length === 0 ? (
+            ) : listFailed ? null : favorites.length === 0 ? (
               <Empty icon={Heart} title="No saved events yet" text="Tap the heart on any event to save it to your account." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Browse events</Link>} />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="Saved events">
                 <table className="db-table">
                   <thead><tr><th>Event</th><th>Saved</th><th>Action</th></tr></thead>
                   <tbody>
@@ -541,7 +515,7 @@ export default function AttendeeDashboard() {
                           <button
                             type="button"
                             className="db-btn db-btn-ghost db-btn-sm"
-                            onClick={async () => { try { await favoritesApi.remove(f.event_id); setRefreshKey((k) => k + 1) } catch { /* keep row on failure */ } }}
+                            onClick={async () => { try { await favoritesApi.remove(f.event_id); setRefreshKey((k) => k + 1) } catch { setError('Could not remove this saved event.') } }}
                           >
                             Remove
                           </button>
@@ -550,7 +524,7 @@ export default function AttendeeDashboard() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>
@@ -560,23 +534,23 @@ export default function AttendeeDashboard() {
         <div className="db-panel">
           <div className="db-panel-header">
             <div><h2 className="db-panel-title">Notifications</h2><p className="db-panel-subtitle">Updates about your events and account.</p></div>
-            {notifications.some((n) => !n.is_read) && (
+            {!listLoading && notifications.some((n) => !n.is_read) && (
               <button
                 type="button"
                 className="db-btn db-btn-outline db-btn-sm"
-                onClick={async () => { try { await notificationsApi.markAllRead(); setRefreshKey((k) => k + 1) } catch { /* ignore */ } }}
+                onClick={async () => { try { await notificationsApi.markAllRead(); setRefreshKey((k) => k + 1) } catch { setError('Could not mark notifications as read.') } }}
               >
                 Mark all read
               </button>
             )}
           </div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : notifications.length === 0 ? (
+            {listLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : listFailed ? null : notifications.length === 0 ? (
               <Empty icon={Bell} title="No notifications yet" text="Notifications about your registrations or events will appear here." />
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {notifications.map((n) => (
-                  <div key={n.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '14px 16px', border: '1px solid var(--border)', borderRadius: 12, background: n.is_read ? '#fff' : '#F5F0FF', flexWrap: 'wrap' }}>
+                  <div key={n.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '14px 16px', border: '1px solid var(--border)', borderRadius: 12, background: n.is_read ? 'var(--surface)' : 'var(--lavender)', flexWrap: 'wrap' }}>
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: n.is_read ? 600 : 800 }}>{n.title}</div>
                       <div style={{ color: 'var(--text-muted)', fontSize: 14, marginTop: 2 }}>{n.message}</div>
@@ -586,7 +560,7 @@ export default function AttendeeDashboard() {
                       <button
                         type="button"
                         className="db-btn db-btn-outline db-btn-sm"
-                        onClick={async () => { try { await notificationsApi.markRead(n.id); setRefreshKey((k) => k + 1) } catch { /* ignore */ } }}
+                        onClick={async () => { try { await notificationsApi.markRead(n.id); setRefreshKey((k) => k + 1) } catch { setError('Could not mark this notification as read.') } }}
                       >
                         Mark read
                       </button>

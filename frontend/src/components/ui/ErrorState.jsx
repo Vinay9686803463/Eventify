@@ -6,7 +6,7 @@ export default function ErrorState({
   onRetry,
 }) {
   return (
-    <div className="empty-state error-state">
+    <div className="empty-state error-state" role="alert">
       <div className="empty-state-icon error">
         <AlertCircle size={28} />
       </div>

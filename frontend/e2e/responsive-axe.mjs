@@ -28,7 +28,7 @@ async function login(email, pw) {
 }
 async function openSection(page, section) {
   const menu = page.getByRole('button', { name: 'Open menu', exact: true });
-  await page.locator('.db-nav').waitFor();
+  await page.locator('.db-nav').waitFor({ state: 'attached' });
   if (await menu.isVisible()) await menu.click();
   await page.getByRole('button', { name: section, exact: true }).click();
   await page.locator('.db-overlay').waitFor({ state: 'hidden' });

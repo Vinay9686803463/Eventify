@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import useDashboardSection from '../../components/layout/useDashboardSection'
+import TableScroll from '../../components/ui/TableScroll'
 import {
   AlertCircle,
   Download,
@@ -56,13 +58,35 @@ function StatCard({ icon: Icon, label, value, meta, tone }) {
 
 function Empty({ icon: Icon, title, text, action }) {
   return (
-    <div className="db-empty">
+    <div className="db-empty" role="status">
       <div className="db-empty-icon"><Icon size={24} /></div>
       <h3 className="db-empty-title">{title}</h3>
       <p className="db-empty-text">{text}</p>
       {action && <div className="db-empty-actions">{action}</div>}
     </div>
   )
+}
+
+// A dense ticket PNG can fail the decoder's sampling grid at its exact
+// exported size. Retry once with a white margin at a different resolution.
+async function resampleTicket(file) {
+  const image = await createImageBitmap(file)
+  const canvas = document.createElement('canvas')
+  try {
+    const scale = Math.min(2 / 3, 640 / Math.max(image.width, image.height))
+    const margin = 40
+    canvas.width = Math.round(image.width * scale) + 2 * margin
+    canvas.height = Math.round(image.height * scale) + 2 * margin
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(image, margin, margin, canvas.width - 2 * margin, canvas.height - 2 * margin)
+  } finally {
+    image.close()
+  }
+  const blob = await new Promise(resolve => canvas.toBlob(resolve))
+  if (!blob) throw new Error('Could not prepare ticket image')
+  return new File([blob], 'ticket.png', { type: 'image/png' })
 }
 
 function QrScannerPanel({ events }) {
@@ -233,7 +257,15 @@ function QrScannerPanel({ events }) {
       const { Html5Qrcode } = await import('html5-qrcode')
       if (!readerRef.current) return
       scanner = new Html5Qrcode('qr-reader')
-      const decoded = await scanner.scanFile(file, false)
+      let decoded
+      try {
+        decoded = await scanner.scanFile(file, false)
+      } catch (error) {
+        if (file.type !== 'image/png' || !readerRef.current) throw error
+        const resized = await resampleTicket(file)
+        if (!readerRef.current) return
+        decoded = await scanner.scanFile(resized, false)
+      }
       handleDecoded(decoded, 'the uploaded image')
     } catch {
       setCameraError('No QR code could be read from that image. Try a clearer photo, or paste the token manually.')
@@ -392,7 +424,7 @@ function QrScannerPanel({ events }) {
           </button>
         </div>
         {confirmingCheckIn && (
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12, padding: '12px 14px', border: '1px solid #FDE68A', background: '#FFFBEB', borderRadius: 12 }}>
+          <div className="db-notice warn" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
             <span style={{ fontSize: 14, fontWeight: 600 }}>Confirm check-in for this ticket?</span>
             <button type="button" className="btn btn-primary btn-sm" onClick={runCheckIn} disabled={scanBusy}>Yes, check in</button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmingCheckIn(false)} disabled={scanBusy}>Cancel</button>
@@ -426,7 +458,7 @@ function QrScannerPanel({ events }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {history.map((h, i) => (
               <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 10, fontSize: 14, overflowWrap: 'anywhere' }}>
-                <span style={{ fontWeight: 600, color: h.ok ? '#047857' : '#B91C1C' }}>{h.label}</span>
+                <span style={{ fontWeight: 600, color: h.ok ? 'var(--success)' : 'var(--danger)' }}>{h.label}</span>
                 <span style={{ color: 'var(--text-muted)' }}>{h.detail}</span>
               </div>
             ))}
@@ -510,7 +542,7 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
 
   return (
     <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 16, maxWidth: 860 }}>
-      {formError && <div className="db-notice warn">{formError}</div>}
+      {formError && <div className="db-notice warn" role="alert">{formError}</div>}
       <div>
         <label className="field-label" htmlFor="ev-title">Title *</label>
         <input id="ev-title" className="input" required value={form.title} onChange={set('title')} />
@@ -578,7 +610,7 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
             />
           )}
           {form.banner_url.trim() && bannerBroken && (
-            <p style={{ fontSize: 13, color: '#B91C1C', marginTop: 8 }}>This image could not be loaded. Check the URL — a fallback image will be shown to visitors meanwhile.</p>
+            <p role="alert" style={{ fontSize: 13, color: 'var(--danger)', marginTop: 8 }}>This image could not be loaded. Check the URL — a fallback image will be shown to visitors meanwhile.</p>
           )}
         </div>
         <div>
@@ -661,11 +693,11 @@ function TicketTypesPanel({ event, onChanged }) {
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
-      {panelError && <div className="db-notice warn">{panelError}</div>}
-      {loading ? <div className="db-skeleton" style={{ height: 100 }} /> : types.length === 0 ? (
+      {panelError && <div className="db-notice warn" role="alert">{panelError}</div>}
+      {loading ? <div className="db-skeleton" role="status" aria-label="Loading ticket types" style={{ height: 100 }} /> : types.length === 0 ? (
         <Empty icon={Ticket} title="No ticket types yet" text="Add ticket types so attendees can book this event." />
       ) : (
-        <div className="db-table-wrap">
+        <TableScroll label="Ticket types">
           <table className="db-table">
             <thead><tr><th>Name</th><th>Price</th><th>Quantity</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>
@@ -680,7 +712,7 @@ function TicketTypesPanel({ event, onChanged }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
       <form onSubmit={createType} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <div>
@@ -728,6 +760,7 @@ function useEventRegistrations(eventId) {
 
 function EventRegistrationsPanel({ events, title }) {
   const [eventId, setEventId] = useState('')
+  const [exportError, setExportError] = useState('')
   const effectiveEventId = eventId || (events.length > 0 ? String(events[0].id) : '')
   const { rows, loading, loadError } = useEventRegistrations(effectiveEventId ? Number(effectiveEventId) : null)
 
@@ -739,17 +772,18 @@ function EventRegistrationsPanel({ events, title }) {
     <div style={{ display: 'grid', gap: 16 }}>
       <div>
         <label className="field-label" htmlFor="reg-event">Event</label>
-        <select id="reg-event" className="select" value={effectiveEventId} onChange={(e) => setEventId(e.target.value)} style={{ maxWidth: 480 }}>
+        <select id="reg-event" className="select" value={effectiveEventId} onChange={(e) => { setEventId(e.target.value); setExportError('') }} style={{ maxWidth: 480 }}>
           {events.map((ev) => <option key={ev.id} value={ev.id}>{ev.title}</option>)}
         </select>
       </div>
-      {loadError && <div className="db-notice warn">{loadError}</div>}
+      {(loadError || exportError) && <div className="db-notice warn" role="alert">{loadError || exportError}</div>}
       <div>
         <button
           type="button"
           className="db-btn db-btn-outline db-btn-sm"
           onClick={async () => {
             try {
+              setExportError('')
               const res = await organizerApi.exportRegistrationsCsv(Number(effectiveEventId))
               const blob = new Blob([res.data], { type: 'text/csv' })
               const url = URL.createObjectURL(blob)
@@ -760,16 +794,16 @@ function EventRegistrationsPanel({ events, title }) {
               a.click()
               a.remove()
               URL.revokeObjectURL(url)
-            } catch { /* surfaced by load error state on next load */ }
+            } catch { setExportError('Could not export registrations. Please try again.') }
           }}
         >
           <Download size={14} /> Export CSV
         </button>
       </div>
-      {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : rows.length === 0 ? (
+      {loading ? <div className="db-skeleton" role="status" aria-label="Loading registrations" style={{ height: 120 }} /> : loadError ? null : rows.length === 0 ? (
         <Empty icon={Folder} title={title || 'No registrations'} text="Registrations for this event will appear here." />
       ) : (
-        <div className="db-table-wrap">
+        <TableScroll label="Event registrations">
           <table className="db-table">
             <thead><tr><th>Reference</th><th>User ID</th><th>Qty</th><th>Total</th><th>Status</th><th>Registered</th></tr></thead>
             <tbody>
@@ -785,7 +819,7 @@ function EventRegistrationsPanel({ events, title }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
     </div>
   )
@@ -835,7 +869,7 @@ function AnalyticsPanel({ events, onSelectEvent }) {
 
   return (
     <div style={{ display: 'grid', gap: 20 }}>
-      {loadError && <div className="db-notice warn">{loadError}</div>}
+      {loadError && <div className="db-notice warn" role="alert">{loadError}</div>}
       <div className="db-stats-grid" style={{ marginBottom: 0 }}>
         <StatCard icon={Folder} label="Total registrations" value={loading ? '—' : totalRegs} meta="Across your events" />
         <StatCard icon={Ticket} label="Confirmed revenue" value={loading ? '—' : `₹${revenue.toLocaleString('en-IN')}`} meta="Demo payments confirmed" tone="green" />
@@ -846,11 +880,11 @@ function AnalyticsPanel({ events, onSelectEvent }) {
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-              <YAxis allowDecimals={false} />
-              <Tooltip />
+              <XAxis dataKey="name" stroke="var(--text-muted)" tick={{ fontSize: 11 }} />
+              <YAxis stroke="var(--text-muted)" allowDecimals={false} />
+              <Tooltip contentStyle={{ background: 'var(--surface)' }} />
               <Legend />
-              <Bar dataKey="registrations" fill="#7440E8" name="Registrations" radius={[6, 6, 0, 0]} />
+              <Bar dataKey="registrations" fill="var(--primary)" name="Registrations" radius={[6, 6, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -862,7 +896,7 @@ function AnalyticsPanel({ events, onSelectEvent }) {
 
 export default function OrganizerDashboard() {
   const { user } = useAuth()
-  const [section, setSection] = useState('overview')
+  const [section, setSection] = useDashboardSection(NAV)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [events, setEvents] = useState([])
@@ -929,16 +963,21 @@ export default function OrganizerDashboard() {
     return { total, published, upcoming }
   }, [events, now])
 
-  const navItems = NAV.map((item) => ({ ...item, active: section === item.key, onClick: () => setSection(item.key) }))
+  const openSection = (key) => {
+    setEditingEvent(null)
+    setSection(key)
+  }
+  const navItems = NAV.map((item) => ({ ...item, active: section === item.key, onClick: () => openSection(item.key) }))
 
   return (
     <DashboardLayout
       title={section === 'overview' ? `Organizer dashboard` : NAV.find(n => n.key === section)?.label}
       subtitle={section === 'overview' ? `Welcome back, ${user?.full_name?.split(' ')[0] || 'Organizer'}. Manage your events and track performance.` : 'Manage your organizer workspace.'}
       navItems={navItems}
-      actions={<button className="db-btn db-btn-primary" onClick={() => setSection('create')}><CalendarPlus size={16} /> Create event</button>}
+      actions={section !== 'create' && <button className="db-btn db-btn-primary" onClick={() => openSection('create')}><CalendarPlus size={16} /> Create event</button>}
     >
-      {error && <div className="db-notice warn">{error}</div>}
+      {loading && <span role="status" className="sr-only">Loading organizer data…</span>}
+      {error && <div className="db-notice warn" role="alert">{error} <button className="db-btn db-btn-outline db-btn-sm" onClick={refresh}>Retry</button></div>}
 
       {section === 'overview' && (
         <>
@@ -961,7 +1000,7 @@ export default function OrganizerDashboard() {
               {loading ? <div className="db-skeleton" style={{ height: 140 }} /> : events.length === 0 ? (
                 <Empty icon={Calendar} title="No events yet" text="Create your first event to start managing registrations and tickets." action={<button className="db-btn db-btn-primary db-btn-sm" onClick={() => setSection('create')}>Create event</button>} />
               ) : (
-                <div className="db-table-wrap">
+                <TableScroll label="Recent events">
                   <table className="db-table">
                     <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Status</th></tr></thead>
                     <tbody>
@@ -975,7 +1014,7 @@ export default function OrganizerDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableScroll>
               )}
             </div>
           </div>
@@ -992,7 +1031,7 @@ export default function OrganizerDashboard() {
             {loading ? <div className="db-skeleton" style={{ height: 140 }} /> : events.length === 0 ? (
               <Empty icon={Calendar} title="No events yet" text="Your created events will appear here." action={<button className="db-btn db-btn-primary db-btn-sm" onClick={() => setSection('create')}>Create event</button>} />
             ) : (
-              <div className="db-table-wrap">
+              <TableScroll label="My events">
                 <table className="db-table">
                   <thead><tr><th>Event</th><th>Date</th><th>Location</th><th>Capacity</th><th>Status</th><th>Actions</th></tr></thead>
                   <tbody>
@@ -1019,7 +1058,7 @@ export default function OrganizerDashboard() {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableScroll>
             )}
           </div>
         </div>

@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { Calendar, MapPin, Heart, ArrowRight } from 'lucide-react'
 import { formatEventDate, formatEventTime, formatPrice, getEventImage, getEventLocation, localImages } from '../utils/eventUtils'
 
-export default function EventCard({ event, onToggleFavorite, isFavorite = false }) {
+export default function EventCard({ event, onToggleFavorite, isFavorite = false, favoriteBusy }) {
   const title = event.title || 'Untitled event'
   const category = event.category?.name || event.category_name || 'Event'
   const image = getEventImage(event)
@@ -31,6 +31,8 @@ export default function EventCard({ event, onToggleFavorite, isFavorite = false 
           className={`event-card-fav ${isFavorite ? 'active' : ''}`}
           aria-label={isFavorite ? 'Remove from favorites' : 'Save event'}
           aria-pressed={isFavorite}
+          aria-disabled={favoriteBusy}
+          aria-description={title}
           onClick={(e) => { e.preventDefault(); onToggleFavorite?.(event) }}
         >
           <Heart size={18} />

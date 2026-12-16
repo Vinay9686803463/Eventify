@@ -66,7 +66,8 @@ def my_registrations_endpoint(db: DatabaseSession, user: CurrentUser):
 def get_registration_endpoint(
     registration_id: int, db: DatabaseSession, user: CurrentUser
 ):
-    return get_registration(db, registration_id=registration_id, actor=user)
+    reg = get_registration(db, registration_id=registration_id, actor=user)
+    return _enrich_registration(reg, db)
 
 
 @router.post(

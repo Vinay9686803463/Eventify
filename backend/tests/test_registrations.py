@@ -419,8 +419,14 @@ def test_availability_endpoint(client, db_session):
 
 
 def test_my_registrations_includes_event_summary_fields(client, db_session, register):
+    from app.models.venue import Venue
+
     org = _make_organizer(db_session)
     event = _create_published_event(db_session, org.id, capacity=5, is_free=True)
+    event.venue = Venue(
+        name="Test Hall", address="1 Main Rd", city="Pune", country="India", capacity=10
+    )
+    db_session.commit()
     tt = _create_ticket_type(
         db_session, event.id, name="Free", price="0.00", quantity=5
     )
@@ -437,6 +443,21 @@ def test_my_registrations_includes_event_summary_fields(client, db_session, regi
     row = mine.json()[0]
     assert row["event_title"] == "Test Event"
     assert row["event_start_time"] is not None
+    assert row["event_location"] == "Test Hall, Pune"
+    detail = client.get(f"/api/v1/registrations/{row['id']}", headers=headers)
+    assert detail.status_code == 200
+    for key in ("event_title", "event_start_time", "event_end_time", "event_location"):
+        assert detail.json()[key] == row[key]
+    tickets = client.get("/api/v1/tickets/me", headers=headers)
+    assert tickets.json()[0]["event_title"] == row["event_title"]
+    dashboard = client.get("/api/v1/attendee/dashboard", headers=headers)
+    assert dashboard.json()["recent_registrations"][0]["event"]["venue"] == {
+        "name": "Test Hall",
+        "city": "Pune",
+    }
+    register(email="other@example.com")
+    other = _auth_headers(client, "other@example.com")
+    assert client.get(detail.request.url.path, headers=other).status_code == 403
 
 
 def test_attendee_dashboard_summary_scoped_counts(client, db_session, register):
