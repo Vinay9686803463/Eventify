@@ -1,6 +1,5 @@
 import socket
 from collections.abc import Generator
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
@@ -9,41 +8,18 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import settings
 
 
-def _force_ipv4_url(database_url: str) -> str:
-    """Rewrite the URL host to an IPv4 address (keeping ``host=`` for TLS).
+def _resolve_ipv4(host: str, port: int) -> str | None:
+    """Resolve an IPv4 address for *host* (best-effort).
 
-    Some networks have DNS64/aaaa-first resolution but no working IPv6
-    route; libpq then stalls on unreachable IPv6 addresses until the
-    connect timeout. Pinning hostaddr to an A record avoids those stalls
-    while ``host=<hostname>`` preserves certificate verification/SNI.
-    Falls back to the original URL if resolution fails.
+    Returns None on failure so callers can fall back to normal DNS
+    resolution. This is called per-connection (not once at import) so
+    DNS changes / Neon endpoint moves are picked up naturally.
     """
-    if not database_url.startswith("postgresql"):
-        return database_url
-    parsed = urlparse(database_url)
-    host = parsed.hostname
-    if not host:
-        return database_url
     try:
-        infos = socket.getaddrinfo(host, parsed.port or 5432, type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
-        return database_url
-    ipv4 = next((i[4][0] for i in infos if i[0] == socket.AF_INET), None)
-    if not ipv4:
-        return database_url
-    netloc_parts = []
-    if parsed.username:
-        auth = parsed.username
-        if parsed.password:
-            auth += f":{parsed.password}"
-        netloc_parts.append(auth + "@")
-    netloc_parts.append(ipv4)
-    if parsed.port:
-        netloc_parts.append(f":{parsed.port}")
-    query = dict(parse_qsl(parsed.query))
-    query.setdefault("host", host)
-    replaced = parsed._replace(netloc="".join(netloc_parts), query=urlencode(query))
-    return urlunparse(replaced)
+        return None
+    return next((i[4][0] for i in infos if i[0] == socket.AF_INET), None)
 
 
 def _engine_options(database_url: str) -> dict:
@@ -75,12 +51,38 @@ def _engine_options(database_url: str) -> dict:
 
 
 engine: Engine = create_engine(
-    _force_ipv4_url(settings.database_url),
+    settings.database_url,
     **_engine_options(settings.database_url),
 )
 
 
 if settings.database_url.startswith("postgresql"):
+
+    @event.listens_for(engine, "do_connect")
+    def _prefer_ipv4(dialect, conn_rec, cargs, cparams):
+        """Prefer an IPv4 hostaddr while preserving TLS hostname (SNI).
+
+        Some networks resolve the Neon host to AAAA first but have no
+        working IPv6 route, which makes libpq stall until connect timeout.
+        We resolve an A record at *connect time* (not import time) so DNS
+        changes are respected, then pass it as ``hostaddr`` while keeping
+        ``host`` for certificate verification. On resolution failure we
+        return None to let the driver use its normal resolution.
+        """
+        host = cparams.get("host")
+        if not host or cparams.get("hostaddr"):
+            return None
+        # cparams may carry port as int or string
+        try:
+            port = int(cparams.get("port") or 5432)
+        except TypeError, ValueError:
+            port = 5432
+        ipv4 = _resolve_ipv4(host, port)
+        if not ipv4:
+            return None
+        cparams["hostaddr"] = ipv4
+        # Return None to let SQLAlchemy/driver proceed with mutated cparams.
+        return None
 
     @event.listens_for(engine, "begin")
     def _set_statement_timeout(connection):

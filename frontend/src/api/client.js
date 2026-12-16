@@ -104,6 +104,17 @@ api.interceptors.response.use(
         return http(config);
       }
     }
+    // One bounded retry for safe read-only GETs on transient network/timeout
+    // failures (e.g. Neon cold-start waking during the first attempt).
+    // Mutations (booking/payment/cancel/check-in/password) are never retried.
+    const isTransient =
+      !error?.response &&
+      (error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK' || error?.message === 'Network Error');
+    if (isTransient && isSafe && config && !config._netRetried) {
+      config._netRetried = true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return http(config);
+    }
     if (error?.response?.status === 401) {
       const hadToken = (() => {
         try {

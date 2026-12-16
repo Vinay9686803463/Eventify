@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Bell,
@@ -166,21 +166,12 @@ export default function AttendeeDashboard() {
     return undefined
   }, [section, refreshKey])
 
-  const [now] = useState(() => Date.now())
-  const upcoming = useMemo(() => {
-    return registrations.filter((r) => {
-      const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
-      const t = d ? new Date(d).getTime() : NaN
-      return Number.isNaN(t) ? true : t >= now
-    })
-  }, [registrations, now])
 
-  const stats = useMemo(() => ({
-    upcoming: upcoming.length,
-    registrations: registrations.length,
-    tickets: tickets.length,
-    saved: favorites.length,
-  }), [upcoming, registrations, tickets, favorites])
+  const upcoming = registrations.filter((r) => {
+    const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
+    const t = d ? new Date(d).getTime() : NaN
+    return Number.isNaN(t) ? true : t >= Date.now()
+  })
 
   const cancelBooking = async (registration) => {
     setCancelBusyId(registration.id)
@@ -282,10 +273,10 @@ export default function AttendeeDashboard() {
       {section === 'overview' && (
         <>
           <div className="db-stats-grid">
-            <StatCard icon={Calendar} label="Upcoming events" value={loading ? '—' : summary?.upcoming_events ?? stats.upcoming} meta="Events you're registered for" tone="" />
-            <StatCard icon={CalendarCheck2} label="Registrations" value={loading ? '—' : summary?.registrations ?? stats.registrations} meta="Total registrations" tone="green" />
-            <StatCard icon={Ticket} label="My tickets" value={loading ? '—' : summary?.tickets ?? stats.tickets} meta="Tickets available" tone="amber" />
-            <StatCard icon={Heart} label="Saved events" value={loading ? '—' : summary?.saved_events ?? stats.saved} meta="Saved to your account" tone="blue" />
+            <StatCard icon={Calendar} label="Upcoming events" value={summary ? summary.upcoming_events : '—'} meta="Events you're registered for" tone="" />
+            <StatCard icon={CalendarCheck2} label="Registrations" value={summary ? summary.registrations : '—'} meta="Total registrations" tone="green" />
+            <StatCard icon={Ticket} label="My tickets" value={summary ? summary.tickets : '—'} meta="Tickets available" tone="amber" />
+            <StatCard icon={Heart} label="Saved events" value={summary ? summary.saved_events : '—'} meta="Saved to your account" tone="blue" />
           </div>
 
           <div className="db-grid-2">

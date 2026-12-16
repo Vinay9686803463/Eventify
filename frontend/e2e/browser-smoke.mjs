@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 
-const base = 'http://localhost:5173';
+const base = process.env.E2E_BASE_URL || 'http://localhost:5173';
 const results = [];
 let browser;
 try {

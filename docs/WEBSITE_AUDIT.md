@@ -320,9 +320,9 @@ at the old 15s Axios timeout, 500s, zeroed statistics):
    event listener instead.
 2. **IPv6-first resolution on a network without an IPv6 route.**
    libpq stalled on unreachable `2406:…` addresses until connect timeout.
-   Fixed by pinning `hostaddr` to an A record while keeping
-   `host=<hostname>` for TLS verification (falls back unchanged when no
-   A record exists).
+   Fixed by resolving an IPv4 `hostaddr` at connect time (per-connection,
+   so DNS changes are picked up) while keeping `host=<hostname>` for
+   TLS/SNI verification (falls back to normal DNS when no A record exists).
 3. Result (measured against live Neon): endpoints went from **500 after
    3.6–12.5s** (and browser cancellations at 15s) to **200 in 0.8–1.7s warm**
    (cold categories ≈4.5s reflects Neon serverless compute wake-up;

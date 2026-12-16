@@ -2,12 +2,13 @@ import { chromium } from 'playwright';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 
-const BASE = 'http://localhost:5174';
+const BASE = process.env.E2E_BASE_URL || 'http://localhost:5174';
+const FIXTURE_PATH = process.env.E2E_FIXTURE_PATH || '/tmp/opencode/fixture.json';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const SHOTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'screenshots') + '/';
 fs.mkdirSync(SHOTS, { recursive: true });
-const fixture = JSON.parse(fs.readFileSync('/tmp/opencode/fixture.json', 'utf8'));
+const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
 
 const results = [];
 function check(name, cond, detail = '') {
@@ -314,11 +315,14 @@ const sopts = await scanEvent.locator('option').allTextContents();
 const sidx = sopts.findIndex((t) => t.includes('Winter Light Festival'));
 if (sidx >= 0) await scanEvent.selectOption({ index: sidx });
 await opage.waitForTimeout(600);
-await opage.locator('input[type="file"]').setInputFiles('/tmp/opencode/qr-fixture.png');
+await opage.locator('input[type="file"]').setInputFiles(process.env.E2E_QR_FIXTURE_PATH || '/tmp/opencode/qr-fixture.png');
 await opage.waitForTimeout(2500);
 const tokenVal = await opage.getByLabel(/QR token/i).inputValue().catch(() => '');
 check('QR image upload decoded token', tokenVal.length > 20, `len=${tokenVal.length}`);
-await opage.getByRole('button', { name: /verify ticket/i }).click();
+const verifyBtn = opage.getByRole('button', { name: /verify ticket/i });
+await verifyBtn.waitFor({ state: 'visible' });
+await opage.waitForTimeout(500);
+await verifyBtn.click({ timeout: 15000 });
 await opage.waitForTimeout(2000);
 check('manual QR verification valid', (await opage.textContent('body')).includes('Ticket is valid'));
 await opage.getByRole('button', { name: /check in ticket/i }).click();

@@ -2,8 +2,8 @@ import { chromium } from 'playwright';
 import { AxeBuilder } from '@axe-core/playwright';
 import { execSync } from 'node:child_process';
 
-const BASE = 'http://localhost:5174';
-const API = 'http://127.0.0.1:8001/api/v1';
+const BASE = process.env.E2E_BASE_URL || 'http://localhost:5174';
+const API = process.env.E2E_API_URL || 'http://127.0.0.1:8001/api/v1';
 let browser;
 try { browser = await chromium.launch(); } catch {
   const exe = execSync("find ~/.cache/ms-playwright -name chrome -type f | head -1").toString().trim();
