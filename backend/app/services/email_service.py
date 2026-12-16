@@ -1,105 +1,148 @@
-"""Transactional email delivery via environment-configured SMTP.
-
-Graceful by design: when ``EMAIL_PROVIDER`` is not ``smtp`` (or SMTP
-settings are incomplete) every send is a logged no-op returning False —
-callers must never depend on delivery for correctness, and failures are
-logged without recipient addresses, tokens, or message bodies.
-
-Only the standard library is used (no new dependencies). Any SMTP relay
-works: Amazon SES SMTP, SendGrid/Mailgun SMTP endpoints, aWorkspace
-relay, or a local developer SMTP stub (e.g. Mailpit on :1025).
-"""
+"""Transactional messages. Queue acceptance is not a delivery receipt."""
 
 from __future__ import annotations
 
 import logging
-import smtplib
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections import deque
 from datetime import datetime
+from email.headerregistry import Address
 from email.message import EmailMessage
-from threading import Thread
+from html import escape as _html_escape
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from app.core.config import settings
+from app.services import smtp
+from app.services.common import as_aware
+from app.services.smtp import send as _send_smtp
 
 logger = logging.getLogger(__name__)
 
 BRAND_PURPLE = "#7440E8"
 
 
+class DeliveryQueue:
+    """One daemon worker per process, no blocking on a full queue or SMTP."""
+
+    def __init__(self, capacity: int = 200):
+        self._capacity = capacity
+        self._pending: deque[EmailMessage] = deque()
+        self._condition = threading.Condition()
+        self._worker: threading.Thread | None = None
+        self._sending = False
+        self.closed = False
+
+    def submit(self, message: EmailMessage) -> bool:
+        with self._condition:
+            if self.closed or len(self._pending) >= self._capacity:
+                logger.warning("Email rejected: queue %s", "closed" if self.closed else "full")
+                return False
+            if self._worker is None:
+                worker = threading.Thread(
+                    target=self._run, name="eventify-email", daemon=True
+                )
+                worker.start()
+                self._worker = worker
+            self._pending.append(message)
+            self._condition.notify_all()
+            return True
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                self._condition.wait_for(lambda: self.closed or self._pending)
+                if not self._pending:
+                    return
+                message = self._pending.popleft()
+                self._sending = True
+            try:
+                _send_smtp(message)
+            except Exception as exc:
+                logger.warning("Email delivery failed: %s", smtp.failure_reason(exc))
+            finally:
+                del message
+                with self._condition:
+                    self._sending = False
+                    self._condition.notify_all()
+
+    def drain(self, timeout: float = 2.0) -> bool:
+        with self._condition:
+            return self._condition.wait_for(
+                lambda: not self._pending and not self._sending, timeout=timeout
+            )
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        with self._condition:
+            self.closed = True
+            self._condition.notify_all()
+        if self._worker:
+            self._worker.join(timeout=timeout)
+        with self._condition:
+            if self._pending or self._sending:
+                logger.warning(
+                    "Email shutdown deadline: dropped=%d in_flight=%d",
+                    len(self._pending),
+                    int(self._sending),
+                )
+                self._pending.clear()
+
+
+outbox = DeliveryQueue()
+
+
+def start_delivery() -> None:
+    """Allow sequential application lifespans in the same interpreter."""
+    global outbox
+    if outbox.closed:
+        outbox = DeliveryQueue()
+
+
 def is_configured() -> bool:
-    return settings.email_configured
+    return settings.email_configured and not smtp.configuration_errors()
 
 
-def _send_smtp(message: EmailMessage) -> None:
-    """Deliver one message via the configured SMTP relay (blocking)."""
-    assert settings.smtp_host is not None  # guarded by is_configured()
-    timeout = 15
-    if settings.smtp_use_ssl:
-        with smtplib.SMTP_SSL(
-            settings.smtp_host, settings.smtp_port, timeout=timeout
-        ) as server:
-            if settings.smtp_username:
-                server.login(settings.smtp_username, settings.smtp_password or "")
-            server.send_message(message)
-        return
-    with smtplib.SMTP(
-        settings.smtp_host, settings.smtp_port, timeout=timeout
-    ) as server:
-        server.ehlo()
-        if settings.smtp_use_tls:
-            server.starttls()
-            server.ehlo()
-        if settings.smtp_username:
-            server.login(settings.smtp_username, settings.smtp_password or "")
-        server.send_message(message)
-
-
-_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eventify-email")
-
-
-def _deliver(message: EmailMessage) -> bool:
-    """Queue delivery in the background; returns True if accepted.
-
-    SMTP latency (up to the socket timeout) must never delay booking or
-    auth responses. Trade-off: queued mail can be lost on abrupt process
-    shutdown — acceptable for best-effort transactional notifications;
-    in-app notifications remain the durable record.
-    """
-    if not is_configured():
-        logger.warning(
-            "Email delivery skipped: EMAIL_PROVIDER is not configured "
-            "(set EMAIL_PROVIDER=smtp with SMTP_HOST/SMTP_FROM_EMAIL)"
-        )
+def _enqueue(**fields) -> bool:
+    if settings.email_provider == "none":
+        return False
+    try:
+        if not is_configured():
+            logger.warning("Email skipped: invalid SMTP configuration; run --check")
+            return False
+        return outbox.submit(_build(**fields))
+    except Exception:
+        logger.warning("Email preparation or queue submission failed")
         return False
 
-    def _run() -> None:
-        try:
-            _send_smtp(message)
-        except Exception:
-            logger.warning("Email delivery failed", exc_info=False)
 
-    _executor.submit(_run)
-    return True
-
-
-def _deliver_async(message: EmailMessage) -> bool:
-    """Fire-and-forget delivery so SMTP latency never blocks API responses.
-
-    Reliability note: this is in-process best-effort (no durable queue).
-    Failures are logged; booking/auth state is never rolled back.
-    Returns False when delivery is not configured; True when queued.
-    """
+def send_test_email(*, to_email: str) -> bool:
+    """Send one explicit test email synchronously. Returns True on SMTP acceptance."""
     if not is_configured():
-        return _deliver(message)
-
-    def _run() -> None:
-        try:
-            _send_smtp(message)
-        except Exception:
-            logger.warning("Email delivery failed (async)", exc_info=False)
-
-    Thread(target=_run, name="eventify-email", daemon=True).start()
+        raise RuntimeError("Email is not configured")
+    message = _build(
+        to_email=to_email,
+        first_name="there",
+        subject="Eventify SMTP test",
+        heading="Eventify email test",
+        intro=(
+            "This is a one-time test message confirming Eventify SMTP "
+            "configuration. If you received this, SMTP connectivity and "
+            "authentication are working."
+        ),
+        button_label="Open Eventify",
+        button_url=frontend_url(),
+        footnote=(
+            "No action is required. This message was sent by an explicit admin test."
+        ),
+        text_intro="This is a one-time Eventify SMTP test message.",
+    )
+    _send_smtp(message)
     return True
+
+
+def _sanitize_header(value: str) -> str:
+    # Prevent header injection; stdlib also folds, but be explicit.
+    return value.replace("\r", " ").replace("\n", " ").strip()
 
 
 def _build(
@@ -115,42 +158,53 @@ def _build(
     text_intro: str,
 ) -> EmailMessage:
     message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = f"{settings.resolved_from_name} <{settings.resolved_from_email}>"
-    message["To"] = to_email
+    message["Subject"] = _sanitize_header(subject)
+    from_name = _sanitize_header(settings.resolved_from_name)
+    from_email = _sanitize_header(settings.resolved_from_email)
+    message["From"] = Address(display_name=from_name, addr_spec=smtp.mailbox(from_email))
+    message["To"] = Address(addr_spec=smtp.mailbox(to_email))
     if settings.email_reply_to:
-        message["Reply-To"] = settings.email_reply_to
+        message["Reply-To"] = Address(addr_spec=smtp.mailbox(settings.email_reply_to))
 
+    safe_name = _html_escape(first_name)
+    safe_heading = _html_escape(heading)
+    safe_intro = _html_escape(intro)
+    safe_footnote = _html_escape(footnote)
     button_html = ""
     if button_label and button_url:
+        safe_label = _html_escape(button_label)
+        safe_url = _html_escape(button_url, quote=True)
         button_html = f"""
         <p style="margin:24px 0">
-          <a href="{button_url}" style="background:{BRAND_PURPLE};color:#ffffff;
+          <a href="{safe_url}" style="background:{BRAND_PURPLE};color:#ffffff;
              padding:12px 24px;border-radius:10px;text-decoration:none;
-             font-weight:600;display:inline-block">{button_label}</a>
+             font-weight:600;display:inline-block">{safe_label}</a>
         </p>
         <p style="color:#64748B;font-size:13px;word-break:break-all">
-          Or copy this link:<br>{button_url}
+          Or copy this link:<br>{safe_url}
         </p>"""
     html = f"""<!DOCTYPE html>
-<html><body style="margin:0;background:#F4F0FF;padding:24px;
+<html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1">
+</head><body style="margin:0;background:#F4F0FF;padding:16px;
 font-family:Arial,sans-serif">
   <div style="max-width:560px;margin:0 auto;background:#fff;
-border-radius:16px;padding:36px 32px">
+border-radius:16px;padding:28px 20px;overflow-wrap:anywhere">
     <div style="font-size:22px;font-weight:800;color:#18212F;margin-bottom:20px">
       Event<span style="color:{BRAND_PURPLE}">ify</span>
     </div>
-    <h1 style="font-size:22px;color:#18212F;margin:0 0 12px">{heading}</h1>
-    <p style="color:#475569;line-height:1.7;margin:0">Hi {first_name},</p>
-    <p style="color:#475569;line-height:1.7">{intro}</p>
+    <h1 style="font-size:22px;color:#18212F;margin:0 0 12px">{safe_heading}</h1>
+    <p style="color:#475569;line-height:1.7;margin:0">Hi {safe_name},</p>
+    <p style="color:#475569;line-height:1.7">{safe_intro.replace(chr(10), '<br>')}</p>
     {button_html}
     <p style="color:#64748B;font-size:13px;line-height:1.7;margin-top:24px">
-      {footnote}
+      {safe_footnote}
     </p>
+    <p style="font-size:13px;color:#475569;border-top:1px solid #E2E8F0;
+    padding-top:16px">Eventify · Account and event notifications</p>
   </div>
 </body></html>"""
 
-    text_lines = [f"Hi {first_name},", "", text_intro, ""]
+    text_lines = [f"Eventify — {heading}", "", f"Hi {first_name},", "", text_intro, ""]
     if button_url:
         text_lines += [f"{button_label}: {button_url}", ""]
     text_lines.append(footnote)
@@ -164,8 +218,9 @@ def frontend_url() -> str:
 
 
 def send_password_reset_email(*, user, token: str) -> bool:
-    reset_url = f"{frontend_url()}/reset-password?token={token}"
-    message = _build(
+    # URL fragments never go to the frontend server, proxies or access logs.
+    reset_url = f"{frontend_url()}/reset-password#{urlencode({'token': token})}"
+    return _enqueue(
         to_email=user.email,
         first_name=user.full_name,
         subject="Reset your Eventify password",
@@ -186,12 +241,11 @@ def send_password_reset_email(*, user, token: str) -> bool:
             "Open the link below (expires in 15 minutes, single use):"
         ),
     )
-    return _deliver_async(message)
 
 
 def send_email_verification_email(*, user, token: str) -> bool:
-    verify_url = f"{frontend_url()}/verify-email?token={token}"
-    message = _build(
+    verify_url = f"{frontend_url()}/verify-email#{urlencode({'token': token})}"
+    return _enqueue(
         to_email=user.email,
         first_name=user.full_name,
         subject="Verify your Eventify email",
@@ -204,8 +258,8 @@ def send_email_verification_email(*, user, token: str) -> bool:
         button_label="Verify email",
         button_url=verify_url,
         footnote=(
-            "If you didn't create an Eventify account, you can safely "
-            "ignore this email."
+            "This link expires in 24 hours. Request a new link from My Profile. "
+            "If you didn’t create an Eventify account, ignore this email."
         ),
         text_intro=(
             "Confirm this email address to finish setting up your "
@@ -213,12 +267,11 @@ def send_email_verification_email(*, user, token: str) -> bool:
             "while unverified):"
         ),
     )
-    return _deliver_async(message)
 
 
 def send_welcome_email(*, user) -> bool:
     """Welcome email sent once at registration (best-effort)."""
-    message = _build(
+    return _enqueue(
         to_email=user.email,
         first_name=user.full_name,
         subject="Welcome to Eventify",
@@ -238,83 +291,82 @@ def send_welcome_email(*, user) -> bool:
             "Your Eventify account is ready. Discover events and book tickets:"
         ),
     )
-    return _deliver_async(message)
 
 
 def send_event_cancelled_email(*, user, event) -> bool:
     """Event cancellation email (best-effort; in-app notification is primary)."""
     when = _event_when(event)
     title = getattr(event, "title", "an event you booked")
-    message = _build(
+    intro = (
+        f"{title}, scheduled for {when}, has been cancelled. "
+        "Please do not travel to the venue. Eventify demo payments do not "
+        "charge your account, so no refund is needed."
+    )
+    return _enqueue(
         to_email=user.email,
         first_name=user.full_name,
         subject=f"Event cancelled — {title}",
         heading="Event cancelled",
-        intro=(
-            f"{title} (starting {when}) has been cancelled by the "
-            "organizer. Any active bookings for it were cancelled "
-            "and reserved seats released. Refund terms, if any, are "
-            "set by the organizer."
-        ),
+        intro=intro,
         button_label="View my bookings",
-        button_url=f"{frontend_url()}/attendee",
+        button_url=f"{frontend_url()}/attendee?section=bookings",
         footnote=(
             "We're sorry for the inconvenience. You can find similar events on Explore."
         ),
-        text_intro=(
-            f"{title} (starting {when}) has been cancelled by the "
-            "organizer and your active bookings were released."
-        ),
+        text_intro=intro,
     )
-    return _deliver_async(message)
 
 
 def _event_when(event) -> str:
     start = getattr(event, "start_datetime", None)
-    return start.isoformat() if isinstance(start, datetime) else "see the event page"
+    if not isinstance(start, datetime):
+        return "see the event page"
+    local = as_aware(start).astimezone(ZoneInfo("Asia/Kolkata"))
+    return local.strftime("%d %b %Y, %I:%M %p IST")
 
 
 def send_booking_email(*, user, registration, event, confirmed: bool) -> bool:
     """Booking outcome email (best-effort; in-app notification is primary)."""
     when = _event_when(event)
     title = event.title if event else "your event"
+    venue = getattr(event, "venue", None)
+    if getattr(event, "event_type", None) == "online":
+        location = "Online"
+    elif venue:
+        location = f"{venue.name}, {venue.address}, {venue.city}"
+    else:
+        location = "To be announced"
+    amount = registration.total_amount
+    total = f"{getattr(event, 'currency', 'INR')} {amount:,.2f}" if amount else "Free"
+    status = "confirmed" if confirmed else "cancelled"
+    intro = (
+        f"Your booking for {title} is {status}.\n\n"
+        f"Booking reference: {registration.registration_number}\n"
+        f"Starts: {when}\nVenue: {location}\n"
+        f"Tickets: {registration.quantity}\nTotal: {total}"
+    )
+    footnote = (
+        "Simulated demo payment only — no real charge was made."
+        if amount
+        else "Free registration — nothing was charged."
+    )
     if confirmed:
         subject = f"Booking confirmed — {title}"
         heading = "You're booked!"
-        intro = (
-            f"Your booking for {title} is confirmed. It starts at {when}. "
-            f"Booking reference: {registration.registration_number} "
-            f"({registration.quantity} ticket(s), total "
-            f"{registration.total_amount} {getattr(event, 'currency', 'INR')}). "
-            "Your QR tickets are in My Tickets on Eventify."
-        )
-        footnote = (
-            "This is a simulated demo payment confirmation — no real charge was made."
-            if float(registration.total_amount) > 0
-            else "Free registration — nothing was charged."
-        )
-        text_intro = intro
+        intro += "\n\nFind your QR tickets in My Tickets and your receipt in My Bookings."
     else:
         subject = f"Booking cancelled — {title}"
         heading = "Booking cancelled"
-        intro = (
-            f"Your booking for {title} ({registration.registration_number}) "
-            "was cancelled and any reserved seats were released."
-        )
-        footnote = (
-            "If you didn't cancel this booking, sign in to "
-            "Eventify and check My Bookings."
-        )
-        text_intro = intro
-    message = _build(
+        intro += "\n\nReserved seats have been released. This booking is no longer valid."
+    section = "tickets" if confirmed else "bookings"
+    return _enqueue(
         to_email=user.email,
         first_name=user.full_name,
         subject=subject,
         heading=heading,
         intro=intro,
         button_label="View my tickets" if confirmed else "View my bookings",
-        button_url=f"{frontend_url()}/attendee",
+        button_url=f"{frontend_url()}/attendee?section={section}",
         footnote=footnote,
-        text_intro=text_intro,
+        text_intro=intro,
     )
-    return _deliver_async(message)

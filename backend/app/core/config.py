@@ -6,6 +6,7 @@ them; it never writes or logs their values.
 
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,16 +28,18 @@ class Settings(BaseSettings):
         case_sensitive=True,
         extra="ignore",
         populate_by_name=True,
+        hide_input_in_errors=True,
     )
 
     app_name: str = Field(default="Eventify API", alias="APP_NAME")
     app_version: str = Field(default="1.0.0", alias="APP_VERSION")
     debug: bool = Field(default=False, alias="DEBUG")
 
-    database_url: str = Field(alias="DATABASE_URL")
+    database_url: str = Field(alias="DATABASE_URL", repr=False)
     eventify_jwt_secret: str = Field(
         min_length=32,
         alias="EVENTIFY_JWT_SECRET",
+        repr=False,
     )
 
     jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
@@ -57,9 +60,9 @@ class Settings(BaseSettings):
     # until a real SMTP relay is configured in production.
     email_provider: str = Field(default="none", alias="EMAIL_PROVIDER")
     smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
-    smtp_port: int = Field(default=587, alias="SMTP_PORT")
-    smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME")
-    smtp_password: str | None = Field(default=None, alias="SMTP_PASSWORD")
+    smtp_port: int = Field(default=587, ge=1, le=65535, alias="SMTP_PORT")
+    smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME", repr=False)
+    smtp_password: str | None = Field(default=None, alias="SMTP_PASSWORD", repr=False)
     smtp_use_tls: bool = Field(default=True, alias="SMTP_USE_TLS")
     # SMTP_USE_SSL takes precedence for implicit-TLS (port 465). When SSL is
     # enabled we do not also start STARTTLS.
@@ -81,6 +84,7 @@ class Settings(BaseSettings):
     qr_signing_secret: str | None = Field(
         default=None,
         alias="EVENTIFY_QR_SECRET",
+        repr=False,
     )
     qr_checkin_early_minutes: int = Field(
         default=120,
@@ -139,17 +143,27 @@ class Settings(BaseSettings):
 
         return value
 
-    @field_validator("frontend_url")
+    @field_validator("frontend_url", "frontend_base_url")
     @classmethod
-    def validate_frontend_url(cls, value: str) -> str:
-        value = value.strip().rstrip("/")
-
+    def validate_frontend_url(cls, value: str | None, info) -> str | None:
+        if info.field_name == "frontend_base_url" and not value:
+            return None
         if not value:
             raise ValueError("FRONTEND_URL must not be empty")
-
-        if value == "*":
-            raise ValueError("FRONTEND_URL cannot be '*' when credentials are enabled")
-
+        value = value.strip().rstrip("/")
+        parsed = urlsplit(value)
+        if (
+            not parsed.hostname
+            or parsed.username is not None
+            or parsed.path
+            or parsed.port == 0
+            or any(c in value for c in "\\?#*%")
+            or any(c.isspace() or not c.isprintable() for c in value)
+        ):
+            raise ValueError("Use a single frontend origin without a path or credentials")
+        local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        if parsed.scheme != "https" and not (local and parsed.scheme == "http"):
+            raise ValueError("The frontend origin must use HTTPS outside loopback")
         return value
 
     @field_validator("email_provider")

@@ -5,6 +5,22 @@ import os
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 os.environ["EVENTIFY_JWT_SECRET"] = "eventify-test-secret-key-0123456789abcdef"
 os.environ["FRONTEND_URL"] = "http://localhost:5173"
+os.environ["FRONTEND_BASE_URL"] = ""
+# Never inherit an operator's relay or credentials from backend/.env.
+os.environ.update(
+    EMAIL_PROVIDER="none",
+    SMTP_HOST="smtp.example.test",
+    SMTP_PORT="587",
+    SMTP_USE_TLS="true",
+    SMTP_USE_SSL="false",
+    SMTP_USERNAME="",
+    SMTP_PASSWORD="",
+    SMTP_FROM_EMAIL="no-reply@example.com",
+    SMTP_FROM_NAME="Eventify",
+    EMAIL_FROM_NAME="",
+    EMAIL_FROM_ADDRESS="",
+    EMAIL_REPLY_TO="",
+)
 os.environ["AUTH_RATE_LIMIT_ENABLED"] = "false"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["REFRESH_TOKEN_EXPIRE_DAYS"] = "7"

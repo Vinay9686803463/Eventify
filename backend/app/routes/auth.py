@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated
 
 import jwt
@@ -30,12 +31,14 @@ from app.schemas.auth import (
     VerifyEmailConfirm,
 )
 from app.schemas.pagination import Page, PaginationParams
+from app.services import email_service
 from app.services.auth_service import (
     admin_update_user,
     authenticate_user,
     change_password,
     confirm_email_verification,
     create_email_verification_token,
+    create_password_reset_token,
     get_user_by_email,
     get_user_from_refresh_token,
     issue_token_pair,
@@ -47,6 +50,7 @@ from app.services.auth_service import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+logger = logging.getLogger(__name__)
 
 
 @router.post(
@@ -64,13 +68,11 @@ def register(data: UserRegister, db: DatabaseSession):
     try:
         user = register_user(db, data)
         try:
-            from app.services import email_service
-
             token = create_email_verification_token(user)
             email_service.send_email_verification_email(user=user, token=token)
-            email_service.send_welcome_email(user=user)
         except Exception:
-            pass  # welcome/verification emails are best-effort; registration stands
+            logger.warning("Could not prepare registration verification")
+        email_service.send_welcome_email(user=user)
         return user
     except IntegrityError as exc:
         db.rollback()
@@ -227,17 +229,16 @@ def update_user(
 def forgot_password(data: ForgotPasswordRequest, db: DatabaseSession):
     user = request_password_reset(db, data.email)
     if user is not None:
-        from app.services import email_service
-        from app.services.auth_service import create_password_reset_token
-
-        token = create_password_reset_token(user)
-        # Best-effort delivery; _deliver logs a warning (no PII/token)
-        # when no provider is configured or SMTP fails.
-        email_service.send_password_reset_email(user=user, token=token)
+        try:
+            token = create_password_reset_token(user)
+            email_service.send_password_reset_email(user=user, token=token)
+        except Exception:
+            # A preparation error must not reveal whether this account exists.
+            logger.warning("Could not prepare password reset")
     return {
         "message": (
-            "If an account with that email exists, a password reset "
-            "link will be sent when email delivery is configured."
+            "If the account is eligible, check your inbox and spam folder "
+            "for a reset link. The link expires in 15 minutes."
         )
     }
 
@@ -259,17 +260,16 @@ def reset_password(data: ResetPasswordRequest, db: DatabaseSession):
     responses=merge(UNAUTHORIZED, FORBIDDEN, RATE_LIMITED),
     dependencies=[Depends(rate_limit)],
 )
-def request_verification_email(db: DatabaseSession, user: CurrentUser):
-    if not user.email_verified:
-        from app.services import email_service
-
-        token = create_email_verification_token(user)
-        email_service.send_email_verification_email(user=user, token=token)
-    message = (
-        "If verification is required, a verification email will "
-        "arrive when email delivery is configured."
-    )
-    return {"message": message}
+def request_verification_email(user: CurrentUser):
+    if user.email_verified:
+        return {"message": "Your email is already verified."}
+    token = create_email_verification_token(user)
+    if not email_service.send_email_verification_email(user=user, token=token):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Verification email is unavailable. Please try again later.",
+        )
+    return {"message": "Verification requested. Check your inbox and spam folder."}
 
 
 @router.post(

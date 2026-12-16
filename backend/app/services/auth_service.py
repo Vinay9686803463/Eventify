@@ -298,7 +298,9 @@ def reset_password_with_token(db: Session, token: str, new_password: str) -> Use
             detail="Invalid or expired password reset token",
         ) from exc
 
-    user = get_user_by_id(db, user_id)
+    # Serialize redemptions and re-read after waiting for a concurrent reset.
+    # A cached ORM object must not supply a pre-reset password fingerprint.
+    user = db.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -320,9 +322,7 @@ def request_password_reset(db: Session, email: str) -> User | None:
     """Look up a resettable account. Delivery is provider-dependent.
 
     Callers must respond generically regardless of whether the account
-    exists (prevents account enumeration). No email provider is
-    configured in this deployment, so no message is sent; the token
-    creation path is exercised by tests via create_password_reset_token.
+    exists (prevents account enumeration).
     """
     user = get_user_by_email(db, email)
     if user is None or not user.is_active:
@@ -372,19 +372,19 @@ def confirm_email_verification(db: Session, token: str) -> User:
             detail="Invalid or expired verification link",
         ) from exc
 
-    user = get_user_by_id(db, user_id)
+    user = db.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired verification link",
         )
+    expected = _password_fingerprint(user.password_hash)
+    if not _hmac.compare_digest(str(payload.get("pwf", "")), expected):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification link",
+        )
     if not user.email_verified:
-        expected = _password_fingerprint(user.password_hash)
-        if not _hmac.compare_digest(str(payload.get("pwf", "")), expected):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired verification link",
-            )
         from datetime import UTC, datetime
 
         user.email_verified = True

@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 
+from anyio import to_thread
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -7,14 +8,17 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 from app.db.session import dispose_engine
+from app.services import email_service
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifecycle hooks."""
+    email_service.start_delivery()
     try:
         yield
     finally:
+        await to_thread.run_sync(email_service.outbox.shutdown)
         dispose_engine()
 
 

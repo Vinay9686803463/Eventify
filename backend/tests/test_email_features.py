@@ -29,6 +29,8 @@ def _wait_captured(captured, count=1, timeout=3.0):
 
 @pytest.fixture()
 def captured(monkeypatch):
+    # Drain stale queued messages from prior tests (global bounded queue).
+    email_service.wait_for_pending_emails()
     sent: list = []
 
     def fake_send(message):
@@ -38,7 +40,10 @@ def captured(monkeypatch):
     monkeypatch.setattr(settings, "email_provider", "smtp")
     monkeypatch.setattr(settings, "smtp_host", "smtp.example.test")
     monkeypatch.setattr(settings, "smtp_from_email", "no-reply@example.com")
-    return sent
+    try:
+        yield sent
+    finally:
+        email_service.wait_for_pending_emails()
 
 
 def _body_text(message) -> str:

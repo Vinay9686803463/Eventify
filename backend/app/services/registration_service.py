@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import token_hex
@@ -16,6 +17,7 @@ from app.models.user import User, UserRole
 from app.models.waitlist import WaitlistEntry, WaitlistStatus
 
 PAID_RESERVATION_MINUTES = 15
+logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
@@ -615,10 +617,11 @@ def _email_booking_outcome(
 ) -> None:
     """Best-effort booking email after commit (never breaks the booking)."""
     try:
-        from app.models.user import User as _User
         from app.services import email_service
 
-        user = db.get(_User, registration.user_id)
+        if not email_service.is_configured():
+            return
+        user = db.get(User, registration.user_id)
         event = db.get(Event, registration.event_id)
         if user is not None and event is not None:
             email_service.send_booking_email(
@@ -628,14 +631,17 @@ def _email_booking_outcome(
                 confirmed=confirmed,
             )
     except Exception:
-        pass
+        logger.warning("Could not prepare booking email")
 
 
 def _load_registration_with_tickets(db: Session, registration_id: int) -> Registration:
+    """Lock before a payment/cancellation transition, including concurrent retries."""
     reg = db.scalar(
         select(Registration)
         .options(selectinload(Registration.tickets))
         .where(Registration.id == registration_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if reg is None:
         raise AppError("Registration not found", status_code=404, code="not_found")
@@ -777,13 +783,7 @@ def get_registration(db: Session, *, registration_id: int, actor: User) -> Regis
 def cancel_registration(
     db: Session, *, registration_id: int, actor: User
 ) -> Registration:
-    reg = db.scalar(
-        select(Registration)
-        .options(selectinload(Registration.tickets))
-        .where(Registration.id == registration_id)
-    )
-    if reg is None:
-        raise AppError("Registration not found", status_code=404, code="not_found")
+    reg = _load_registration_with_tickets(db, registration_id)
     if not (actor.role == UserRole.ADMIN.value or reg.user_id == actor.id):
         raise AppError("Insufficient permissions", status_code=403, code="forbidden")
     if reg.status == RegistrationStatus.CANCELLED.value:
