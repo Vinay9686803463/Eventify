@@ -1,28 +1,19 @@
-import { useState, useEffect } from 'react'
-import { Link, useNavigate, useLocation } from 'react-router-dom'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Mail, Lock, Eye, EyeOff, CalendarDays } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 
 export default function LoginPage() {
-  const { login, user } = useAuth()
-  const navigate = useNavigate()
-  const location = useLocation()
+  const { login } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const from = location.state?.from?.pathname
-
-  useEffect(() => {
-    if (user && !from) {
-      // handled by PublicOnlyRoute, but safe fallback
-    }
-  }, [user, from])
-
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (loading) return
     setError('')
     if (!email.trim() || !password) {
       setError('Please enter your email and password.')
@@ -30,10 +21,8 @@ export default function LoginPage() {
     }
     setLoading(true)
     try {
-      const result = await login({ email: email.trim(), password })
-      const role = result?.user?.role || result?.role
-      const roleHome = role === 'admin' ? '/admin' : role === 'organizer' ? '/organizer' : '/attendee'
-      navigate(from || roleHome, { replace: true })
+      // PublicOnlyRoute owns the redirect, including email deep links.
+      await login({ email: email.trim(), password })
     } catch (err) {
       const msg = err?.response?.data?.detail || err?.message || 'Unable to sign in. Please check your credentials.'
       setError(typeof msg === 'string' ? msg : 'Unable to sign in. Please check your credentials.')

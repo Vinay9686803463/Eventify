@@ -16,7 +16,7 @@ Baseline on entry (previous pass): 86 backend tests passing, Alembic
 `d1e2f3a4b5c6 (head)`, 26 published demo events, 10 categories, 1 confirmed
 Winter Light Festival booking, 2 deactivated demo organizer accounts.
 
-Continuation pass (this session, verified): backend **101 passed** (1 warning),
+Earlier continuation pass: backend **101 passed** (1 warning),
 frontend lint/build/oxlint pass, Playwright authenticated browser checks
 **72/72 passed** (includes previous 62 flow checks + 10 authenticated mobile
 dashboard viewport checks at 1920/1440/1024/768/390/360). Axe-core (Playwright
@@ -27,6 +27,29 @@ reported **0 serious/critical violations** after the dashboard badge-contrast
 fix (`.db-badge.*` colors). Alembic on Neon advanced to
 `f1a2b3c4d5e6 (head)` after explicit user approval (additive
 `users.email_verified` / `email_verified_at`, no backfill/lockout).
+
+## Step 2 — transactional email (2026-12-16): PASS
+
+Gmail accepted one approved test message. The user confirmed receipt in
+their Gmail inbox and correct rendering of the purple-and-white Eventify
+branding. See [configuration verification](#email-configuration-verification)
+and [setup and troubleshooting](EMAIL_SETUP.md).
+
+| Fresh check | Result |
+| --- | --- |
+| Backend | `pip check`, Ruff lint and format passed; **127 pytest tests passed**, one upstream Starlette `TestClient`/`httpx` deprecation warning. `pip_audit -r requirements.txt`: no known vulnerabilities. |
+| Schema | Alembic `current` and `heads`: `f1a2b3c4d5e6`; `check`: no new upgrade operations. No migration applied. |
+| Frontend | ESLint, Oxlint and Vite build passed; `npm audit`: 0 vulnerabilities. |
+| Playwright | Authenticated regression **72/72**. Dedicated email flows **32/32** on the production preview and **32/32** in development with React StrictMode (1440px and 360px). Verified sign-in redirects for all three roles and event names on the ticket/booking destinations. |
+| Data preservation | Read-only Neon check: 26 events, 10 categories, 5 users, both demo organizers inactive. The original ₹599 Winter Light Festival registration remained confirmed with its original issued ticket. |
+
+Pytest disabled the operator's SMTP settings before loading the app. Test
+messages used mocked SMTP. Browser tests used isolated Unix-socket PostgreSQL,
+synthetic users, disposable signing keys and local link capture. Tests exercised
+concurrent reset and payment/cancellation retries, failed commits, queue overflow,
+shutdown deadlines, TLS errors, single-recipient isolation and sanitized failures.
+The browser test exposed and verified the fix for a second login redirect
+discarding the intended **My Tickets** destination.
 
 ## Inventory (audited counts)
 
@@ -70,9 +93,9 @@ fix (`.db-badge.*` colors). Alembic on Neon advanced to
 | Session restore after refresh / JWT expiry | Implemented and tested | 401 → one refresh-token retry in `frontend/src/api/client.js`; refresh replay/rotation tests in `test_auth.py`/`test_email_features.py`; session-expired banner in `App.jsx` |
 | Account deactivation blocks login & tokens | Implemented and tested | `_resolve_user` is_active check; demo organizers remain deactivated |
 | Protected-route redirects, role gates, unauthorized page | Implemented and tested | Router guards + `/unauthorized` page (`UnauthorizedPage.jsx`); API 401/403 tests |
-| Forgot/reset password | Implemented and tested (delivery provider-dependent) | Single-use tokens bound to password-hash fingerprint (reuse invalid after reset), 15-min expiry, generic anti-enumeration responses, rate-limited; reset email template/link + no token exposure. Real delivery **blocked by external configuration** (no provider configured in env; no-op logged safely) |
-| Email verification / resend / expired / single-use | Implemented and tested | `POST /auth/verify-email/request` (auth) + `/confirm`; anti-enumeration responses, expired/redeemed rejection, resend rotates active token, verify is optional for existing users (no lockout). Tests in `test_email_features.py` |
-| Welcome + verification on registration | Implemented and tested | `auth.register` sends welcome + verification email best-effort; failure does not break registration/token response. Test: `test_registration_sends_welcome_and_verification_email` |
+| Forgot/reset password | Implemented and tested locally | Generic response for active, inactive and unknown addresses; rate-limited. Purpose-bound 15-minute reset links; row locking and password fingerprints allow one redemption and invalidate older refresh/reset tokens. Network failures show a retry message. |
+| Optional email verification / resend | Implemented and tested locally | Authenticated resend issues a new 24-hour link. Earlier valid links remain valid until expiry or password change. Valid repeats are idempotent and preserve the timestamp. Expired, invalid and wrong-purpose links fail. Profile refreshes after confirmation/reload. |
+| Welcome + verification on registration | Implemented and tested locally | Two separate post-commit messages. The welcome message has no token. Unverified accounts can sign in and book. See `test_email_features.py` and `e2e/email.spec.mjs`. |
 
 ### Booking, payment, tickets
 | Feature | Classification | Evidence |
@@ -128,19 +151,18 @@ Transactional email (this pass, env-configured SMTP; default `EMAIL_PROVIDER=non
 - Welcome email on registration: implemented/tested.
 - Booking confirmation email: implemented/tested.
 - Booking cancellation email: implemented/tested.
-- Event cancellation email to affected confirmed attendees: implemented/tested.
-- HTML + plain-text templates, branded purple/white, reply/contact footer.
+- Event cancellation: one message per affected pending/confirmed attendee, including admin status changes and deletion of published events. The event status changes; the message does not claim registrations or seats were individually released.
+- Escaped HTML and plain-text alternatives, purple/white branding, validated mailboxes, optional Reply-To, safe headers, event time in IST, venue, free/INR totals and simulated-payment wording. Reset/verification tokens use URL fragments, cleared on page load.
 - Safety: delivery failure is caught/logged and **does not roll back** successful booking/registration/event cancellation; tokens/addresses/bodies not logged; reset/verify tokens never returned by API responses.
 
-Email delivery to real inboxes is **blocked by external configuration**
-(provider/domain credentials). No delivery was fabricated.
+The user confirmed Gmail inbox delivery and correct branding for the approved test.
 
 ## Bugs found & fixed this audit
 
 1. **Explore had no price-range filter and no pagination** — added min/max price (URL params) and Load More (12/page, resets on filter change).
 2. **Favorites were device-local only** — synced to account via favorites API with optimistic rollback; dashboard Saved Events reads the account list.
 3. **No silent token refresh** — 401s cleared the session despite a valid refresh token; added one-shot refresh-and-retry in the Axios layer and refresh-token persistence in AuthContext.
-4. **No password reset** — implemented fingerprint-bound single-use tokens (foundation; delivery provider pending).
+4. **No password reset** — implemented and tested fingerprint-bound single-use links with local capture.
 5. **Reviews table existed with no API/UI** — implemented end-to-end (eligibility = confirmed booking; one per user; edit/delete own; admin moderation; real averages).
 6. **No booking/event notifications existed** — added transition-triggered in-app notifications.
 7. **No booking receipt** — added labeled demo receipt endpoint + download buttons.
@@ -214,37 +236,29 @@ fails.
 
 ### Email configuration verification
 
-**Resolved environment variable names** (based on actual `app/core/config.py`):
-
-| Setting | Canonical env var | Alias also accepted | Value in `backend/.env` |
-|---|---|---|---|
-| Email provider | `EMAIL_PROVIDER` | — | `smtp` |
-| SMTP host | `SMTP_HOST` | — | `smtp.gmail.com` |
-| SMTP port | `SMTP_PORT` | — | `587` |
-| SMTP username | `SMTP_USERNAME` | — | `[redacted]` |
-| SMTP password | `SMTP_PASSWORD` | — | (set, not displayed) |
-| SMTP USE_TLS | `SMTP_USE_TLS` | — | `true` |
-| FROM email | `SMTP_FROM_EMAIL` | `EMAIL_FROM_ADDRESS` | `[redacted]` |
-| FROM name | `SMTP_FROM_NAME` | `EMAIL_FROM_NAME` | `Eventify` |
-| Frontend URL | `FRONTEND_URL` | `FRONTEND_BASE_URL` | `http://localhost:5173` |
-
-**Configuration status:** Consistent — `SMTP_FROM_EMAIL` is the canonical
-name used in `.env`; `EMAIL_FROM_ADDRESS` is accepted as an alias via
-`resolved_from_email`. `FRONTEND_URL` is canonical; `FRONTEND_BASE_URL`
-is accepted as an alias via `resolved_frontend_url`. `EMAIL_PROVIDER=smtp`
-is set, so `email_configured` returns `True`.
-
-**SMTP behavior (verified in code):**
-- Connection timeout: 15 seconds (bounded, `smtplib.SMTP(timeout=15)`)
-- Delivery: async via daemon thread (`_deliver_async`) — SMTP latency
-  never blocks API responses; failures are logged without addresses/bodies
-- Transaction safety: booking emails sent after `db.commit()` in
-  `_email_booking_outcome`, wrapped in try/except — a failed email never
-  rolls back a successful booking
-- Gmail SMTP (port 587 + STARTTLS) is configured; no test email was
-  sent without approval
-
-**Not sent:** No real test emails were delivered (no approval given).
+- Private settings: Gmail SMTP, 587, STARTTLS on, implicit TLS off, sender
+  matches username, display name Eventify, optional Reply-To absent. The
+  frontend points to local development. Use a public HTTPS origin for live
+  links. `backend/.env` is ignored, untracked and mode `0600`.
+- Precedence: `SMTP_FROM_EMAIL` over `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`
+  over `SMTP_FROM_NAME`, `FRONTEND_BASE_URL` over `FRONTEND_URL`.
+- Connectivity-only probe: DNS, TCP, greeting, EHLO 250, STARTTLS 220, TLS
+  1.3 with certificate and hostname verification, secure EHLO 250, AUTH
+  advertised and QUIT 221. Advertising AUTH does not establish authentication.
+- **STARTTLS and certificate verification: PASS.** The connection on port
+  587 verified the server certificate and hostname.
+- **Gmail SMTP authentication: PASS.** After the private App Password update,
+  `--check` passed the 16-character format check and `--connect` completed
+  Gmail login and NOOP.
+- **SMTP message acceptance: PASS.** On 2026-12-16 at 17:57 UTC, Gmail
+  accepted exactly one approved **Eventify SMTP test** message to the
+  configured sender. No retry was made.
+- **Actual inbox delivery: PASS.** The user confirmed receipt in their Gmail inbox.
+- **Email branding: PASS.** The user confirmed the purple-and-white Eventify
+  branding displayed correctly.
+- Post-send health: FastAPI startup and shutdown succeeded. In-process GETs
+  to `/api/v1/health` and `/api/health` both returned HTTP 200 `healthy`.
+  A read-only database `SELECT 1` succeeded and the transaction was rolled back.
 
 ## Accessibility notes
 
@@ -281,13 +295,11 @@ pixel-perfect verification at every width **requires manual verification**.
 ## Remaining limitations / manual checks
 
 1. **Physical camera QR scanning** on a real device (permissions, rear-camera focus, scan quality). Scanner UI/flows (start/stop, front/rear switch, image upload, manual token/ID, invalid+duplicate handling, explicit confirm, cleanup on unmount) are implemented but not hardware-verified.
-2. **Real transactional email delivery** — blocked by external configuration. Set `EMAIL_PROVIDER=smtp` and real SMTP credentials/sender/domain in env (`backend/.env.example` documents required vars). Until then delivery is a safe no-op (logged, no tokens exposed, no booking rollback).
-3. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
-4. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
-5. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
-6. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
-7. **`backend/.env` contains real SMTP credentials** in this workspace (added by a concurrent session, not committed). Decide whether to keep/remove/rotate; never commit.
-8. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
+2. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
+3. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
+4. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
+5. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
+6. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
 
 
 ## Addendum — remaining essentials (follow-up audit)
@@ -335,10 +347,10 @@ at the old 15s Axios timeout, 500s, zeroed statistics):
    Axios layer coalesces StrictMode/concurrency duplicates; stale-response
    guards (`loadSeq`) and a working Retry button added; statistics come
    from the summary endpoint (real zeros only when the backend confirms).
-5. **Async email**: SMTP delivery now runs on a single-worker background
-   executor so booking/auth responses never wait on the relay
-   (bounded 15s socket timeout retained; queued mail can be lost on abrupt
-   shutdown — in-app notifications remain the durable record).
+5. **Async email**: one background worker per process, 200 pending messages,
+   15-second SMTP socket timeout and five-second shutdown drain. Full queues
+   reject work immediately. In-process mail can be lost on shutdown or crash;
+   in-app notifications remain the durable record.
 6. **Images**: recompressed public/src image sets (hero 211→120KB,
    food 558→497KB, others −10–15%); the 11.4MB dev-mode transfer was
    unbundled Vite modules, while the production build is code-split

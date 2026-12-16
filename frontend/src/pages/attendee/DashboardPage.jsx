@@ -434,7 +434,7 @@ export default function AttendeeDashboard() {
                     {tickets.map((t) => (
                       <tr key={t.id}>
                         <td className="db-table-primary">{t.ticket_code || t.ticket_number || `#${t.id}`}</td>
-                        <td>{t.event?.title || eventTitles[registrations.find((r) => r.id === t.registration_id)?.event_id] || t.event_title || '—'}</td>
+                        <td>{t.event?.title || t.event_title || recent.tickets.find((item) => item.id === t.id)?.event_title || allRegistrations.find((r) => r.id === t.registration_id)?.event_title || '—'}</td>
                         <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.status || 'active'}</span></td>
                         <td className="db-table-muted">{t.created_at ? formatEventDate(t.created_at) : '—'}</td>
                         <td>
@@ -468,7 +468,7 @@ export default function AttendeeDashboard() {
                     {registrations.map((r) => (
                       <tr key={r.id}>
                         <td className="db-table-primary">{r.registration_number || `#${r.id}`}</td>
-                        <td>{r.event?.title || eventTitles[r.event_id] || 'Event'}</td>
+                        <td>{r.event?.title || r.event_title || eventTitles[r.event_id] || 'Event'}</td>
                         <td>{r.quantity || 1}</td>
                         <td>{Number(r.total_amount) === 0 ? 'Free' : `₹${Number(r.total_amount || 0).toLocaleString('en-IN')}`}</td>
                         <td><span className={`db-badge ${r.status === 'confirmed' ? 'green' : r.status === 'cancelled' ? 'red' : 'purple'}`}>{r.status || 'pending'}</span></td>

@@ -41,5 +41,5 @@ Production build (Vite): main index `~446.7kB` (gzip `~134.8kB`), dashboards/Rec
 
 ## Reliability notes
 - DB: `pool_pre_ping`, recycle 300s, bounded pool, connect timeout, per-tx statement timeout, per-connect IPv4 resolution with TLS hostname preserved, `engine.dispose()` on shutdown.
-- Email: background single-worker executor, 15s SMTP timeout, failures logged without secrets; not a durable queue (abrupt shutdown can lose queued mail; in-app notifications are durable).
+- Email: one background worker per process, 200 pending messages, 15s SMTP socket timeout, 5s shutdown drain. Full queues reject immediately. Mail is best-effort; in-app notifications are durable.
 - Remaining: Neon cold-start after suspend (seconds) and region RTT; physical-camera QR manual test; screen-reader (non-axe) QA; SMTP real-delivery test requires private creds.

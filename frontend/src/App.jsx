@@ -46,8 +46,13 @@ function ProtectedRoute({ children, roles }) {
 
 function PublicOnlyRoute({ children }) {
   const { user, isLoading } = useAuth()
+  const { pathname, state } = useLocation()
   if (isLoading) return <PageLoader />
   if (user) {
+    const target = state?.from?.pathname
+    if (pathname === '/login' && /^\/(?:attendee\?section=(tickets|bookings)|event\/[\w-]+)$/.test(target)) {
+      return <Navigate to={target} replace />
+    }
     if (user.role === 'admin') return <Navigate to="/admin" replace />
     if (user.role === 'organizer') return <Navigate to="/organizer" replace />
     return <Navigate to="/attendee" replace />

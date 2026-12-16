@@ -149,7 +149,7 @@ cd backend && python -m ruff check . && python -m ruff format --check . && pytho
 cd frontend && npm run lint && npm run lint:ox && npm run build && npm audit
 ```
 
-Backend tests run against an isolated in-memory SQLite database (`backend/tests/conftest.py`); they never touch Neon.
+Backend tests use isolated SQLite and a temporary Unix-socket PostgreSQL cluster for concurrency checks (PostgreSQL 18 binaries required). Pytest overrides the database and mail settings before importing the application. SMTP is disabled or mocked. See [email browser tests](docs/EMAIL_SETUP.md#isolated-browser-test) for Playwright setup.
 
 ## Security features
 
@@ -162,29 +162,20 @@ Backend tests run against an isolated in-memory SQLite database (`backend/tests/
 
 ### Email setup (password reset, verification, booking emails)
 
-Eventify sends transactional email over **SMTP** (any relay works — Amazon SES SMTP, SendGrid, Mailgun, or a local stub like Mailpit). No extra dependency is used (Python stdlib `smtplib`).
+**Step 2: PASS.** Gmail SMTP authentication, verified STARTTLS and message acceptance passed. The user confirmed that the approved test arrived in their Gmail inbox with the correct purple-and-white Eventify branding. See the [verification record](docs/WEBSITE_AUDIT.md#email-configuration-verification).
 
-1. Copy `backend/.env.example` values into your backend environment and set:
+`EMAIL_PROVIDER=none` (default) disables delivery. For SMTP, see [Email setup](docs/EMAIL_SETUP.md) and [`backend/.env.example`](backend/.env.example). Gmail requires 2-Step Verification and a Google **App Password**. Use verified STARTTLS on 587 or implicit TLS on 465. Set the public HTTPS frontend origin in `FRONTEND_BASE_URL` or `FRONTEND_URL` before sending links to other devices.
 
-   ```env
-   EMAIL_PROVIDER=smtp
-   SMTP_HOST=smtp.example.com
-   SMTP_PORT=587
-   SMTP_USERNAME=<relay username>
-   SMTP_PASSWORD=<relay password>
-   SMTP_USE_TLS=true
-   SMTP_FROM_EMAIL=no-reply@example.com
-   SMTP_FROM_NAME=Eventify
-   FRONTEND_URL=https://your-frontend-origin
-   ```
+From `backend/`, with the virtual environment active:
 
-2. Restart the backend. Password-reset links use `{FRONTEND_URL}/reset-password?token=…` (15-minute, single-use, fingerprint-bound tokens), verification links use `{FRONTEND_URL}/verify-email?token=…` (24-hour), and booking confirmations/cancellations email the account holder.
-3. Verify with the **Forgot password** page on a test account, then check the inbox/spam folder.
-4. **Without configuration** (`EMAIL_PROVIDER=none`, the default), every send is a logged no-op: responses stay generic (no account enumeration), tokens are never exposed, and booking/payment flows are unaffected.
+```bash
+python scripts/test_email.py --check    # configuration only
+python scripts/test_email.py --connect  # DNS, TLS, authentication; no email
+```
 
-Email verification is **optional**: unverified users can use everything except verified-only conveniences; existing accounts are never locked out.
+Registration queues separate welcome and verification messages. Verification is optional; resend from **My Profile**. Verification links expire after 24 hours. Password-reset links expire after 15 minutes and can be redeemed once. Password changes invalidate older reset and refresh tokens. Both types of link carry the token in a URL fragment. The verification columns are part of migration `f1a2b3c4d5e6`.
 
-> Migration note: email verification persists `users.email_verified(_at)` via migration `f1a2b3c4d5e6`. Apply it (`alembic upgrade head`) **before** running backend code that expects those columns on an older database. It is additive and safe for existing rows.
+Booking confirmations, booking cancellations and event cancellations are queued after commit. A queue submission or SMTP acceptance does not prove inbox delivery. In-app notifications remain the durable record.
 
 ## Deployment
 
@@ -204,7 +195,7 @@ Screenshots captured during authenticated browser testing live in [`docs/screens
 - Organizer event cover images are URL-based (validated `http(s)://` or root-relative `/…` paths served from `frontend/public/images/`); persistent object storage uploads are not implemented — do not rely on ephemeral host filesystems for uploads.
 - The `bookings`/`payments` tables are schema-only (planned platform tables); the registration flow above is the live system.
 - Notifications are created by domain flows only; there is no admin broadcast composer yet.
-- Email delivery requires SMTP configuration (below); without it, reset/verification/booking emails are logged no-ops and API responses stay generic.
+- Email delivery is best-effort: the bounded in-process queue can drop work at capacity or shutdown. Forgot-password responses stay generic. An authenticated resend reports when mail cannot be queued.
 
 ## License
 
