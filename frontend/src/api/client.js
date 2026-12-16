@@ -11,6 +11,35 @@ const api = axios.create({
   withCredentials: true,
 });
 
+// In-flight request dedup for idempotent GETs. Concurrent identical reads
+// (StrictMode double-mount, several dashboard sections, repeated /auth/me)
+// share one network call instead of firing one per caller.
+const IN_FLIGHT = new Map();
+
+const SAFE_METHODS = new Set(['get', 'head', 'options']);
+
+function requestKey(config) {
+  const method = (config.method || 'get').toLowerCase();
+  return `${method}|${config.url}|${JSON.stringify(config.params ?? {})}`;
+}
+
+function http(config) {
+  const method = (config.method || 'get').toLowerCase();
+  if (SAFE_METHODS.has(method)) {
+    const key = requestKey(config);
+    const inFlight = IN_FLIGHT.get(key);
+    if (inFlight) return inFlight;
+    const promise = api
+      .request(config)
+      .finally(() => {
+        IN_FLIGHT.delete(key);
+      });
+    IN_FLIGHT.set(key, promise);
+    return promise;
+  }
+  return api.request(config);
+}
+
 // Request interceptor to add auth token
 api.interceptors.request.use(
   (config) => {
@@ -49,24 +78,40 @@ async function refreshAccessToken() {
   return refreshPromise;
 }
 
-// Response interceptor: on 401, try one silent refresh + retry, else clear session.
+// Response interceptor: on 401, try one silent refresh + retry for safe
+// read-only requests only. Mutations are never replayed automatically.
+// Non-refreshable 401s clear the session and surface the error.
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const config = error?.config;
     const url = config?.url || '';
     const isAuthEndpoint = ['/auth/login', '/auth/refresh', '/auth/register', '/auth/change-password', '/auth/forgot-password', '/auth/reset-password'].some((p) => url.includes(p));
-    if (error?.response?.status === 401 && config && !config._retried && !isAuthEndpoint) {
+    const isSafe = config && SAFE_METHODS.has(String(config.method || 'get').toLowerCase());
+
+    if (
+      error?.response?.status === 401 &&
+      config &&
+      !config._retried &&
+      !isAuthEndpoint &&
+      isSafe
+    ) {
       const newToken = await refreshAccessToken();
       if (newToken) {
         config._retried = true;
         config.headers = config.headers || {};
         config.headers.Authorization = `Bearer ${newToken}`;
-        return api(config);
+        return http(config);
       }
     }
     if (error?.response?.status === 401) {
-      const hadToken = (() => { try { return !!localStorage.getItem('token') } catch { return false } })();
+      const hadToken = (() => {
+        try {
+          return !!localStorage.getItem('token');
+        } catch {
+          return false;
+        }
+      })();
       try {
         localStorage.removeItem('token');
         localStorage.removeItem('refresh_token');
@@ -76,119 +121,125 @@ api.interceptors.response.use(
       if (hadToken && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('eventify:session-expired'));
       }
-      // Do not hard-redirect from public pages; let UI/auth state handle it.
     }
     return Promise.reject(error);
   }
 );
 
 export const authApi = {
-  register: (data) => api.post('/auth/register', data),
-  login: (data) => api.post('/auth/login', data),
-  refresh: (data) => api.post('/auth/refresh', data),
-  logout: () => api.post('/auth/logout'),
-  me: () => api.get('/auth/me'),
-  updateMe: (data) => api.patch('/auth/me', data),
-  changePassword: (data) => api.post('/auth/change-password', data),
-  forgotPassword: (email) => api.post('/auth/forgot-password', { email }),
-  resetPassword: (token, newPassword) => api.post('/auth/reset-password', { token, new_password: newPassword }),
-  sendVerificationEmail: () => api.post('/auth/verify-email/request'),
-  confirmVerification: (token) => api.post('/auth/verify-email/confirm', { token }),
+  register: (data) => http({ method: 'post', url: '/auth/register', data }),
+  login: (data) => http({ method: 'post', url: '/auth/login', data }),
+  refresh: (data) => http({ method: 'post', url: '/auth/refresh', data }),
+  logout: () => http({ method: 'post', url: '/auth/logout' }),
+  me: () => http({ method: 'get', url: '/auth/me' }),
+  updateMe: (data) => http({ method: 'patch', url: '/auth/me', data }),
+  changePassword: (data) => http({ method: 'post', url: '/auth/change-password', data }),
+  forgotPassword: (email) => http({ method: 'post', url: '/auth/forgot-password', data: { email } }),
+  resetPassword: (token, newPassword) =>
+    http({ method: 'post', url: '/auth/reset-password', data: { token, new_password: newPassword } }),
+  sendVerificationEmail: () => http({ method: 'post', url: '/auth/verify-email/request' }),
+  confirmVerification: (token) =>
+    http({ method: 'post', url: '/auth/verify-email/confirm', data: { token } }),
 };
 
 export const eventsApi = {
-  list: (params) => api.get('/events', { params }),
-  detail: (idOrSlug) => api.get(`/events/${idOrSlug}`),
-  create: (data) => api.post('/events', data),
-  update: (id, data) => api.patch(`/events/${id}`, data),
-  delete: (id) => api.delete(`/events/${id}`),
-  availability: (id) => api.get(`/events/${id}/availability`),
-  ticketTypes: (id, params) => api.get(`/events/${id}/ticket-types`, { params }),
-  register: (id, payload) => api.post(`/events/${id}/register`, payload),
-  publish: (id) => api.post(`/events/${id}/publish`),
-  cancel: (id) => api.post(`/events/${id}/cancel`),
-  setStatus: (id, status) => api.patch(`/events/${id}/status`, { status }),
-  createTicketType: (eventId, payload) => api.post(`/events/${eventId}/ticket-types`, payload),
+  list: (params) => http({ method: 'get', url: '/events', params }),
+  detail: (idOrSlug) => http({ method: 'get', url: `/events/${idOrSlug}` }),
+  create: (data) => http({ method: 'post', url: '/events', data }),
+  update: (id, data) => http({ method: 'patch', url: `/events/${id}`, data }),
+  delete: (id) => http({ method: 'delete', url: `/events/${id}` }),
+  availability: (id) => http({ method: 'get', url: `/events/${id}/availability` }),
+  ticketTypes: (id, params) => http({ method: 'get', url: `/events/${id}/ticket-types`, params }),
+  register: (id, payload) => http({ method: 'post', url: `/events/${id}/register`, data: payload }),
+  publish: (id) => http({ method: 'post', url: `/events/${id}/publish` }),
+  cancel: (id) => http({ method: 'post', url: `/events/${id}/cancel` }),
+  setStatus: (id, status) => http({ method: 'patch', url: `/events/${id}/status`, data: { status } }),
+  createTicketType: (eventId, payload) => http({ method: 'post', url: `/events/${eventId}/ticket-types`, data: payload }),
   updateTicketType: (eventId, ticketTypeId, payload) =>
-    api.patch(`/events/${eventId}/ticket-types/${ticketTypeId}`, payload),
+    http({ method: 'patch', url: `/events/${eventId}/ticket-types/${ticketTypeId}`, data: payload }),
 };
 
 export const categoriesApi = {
-  list: (params) => api.get('/categories', { params }),
-  create: (data) => api.post('/categories', data),
-  update: (id, data) => api.patch(`/categories/${id}`, data),
-  remove: (id) => api.delete(`/categories/${id}`),
+  list: (params) => http({ method: 'get', url: '/categories', params }),
+  create: (data) => http({ method: 'post', url: '/categories', data }),
+  update: (id, data) => http({ method: 'patch', url: `/categories/${id}`, data }),
+  remove: (id) => http({ method: 'delete', url: `/categories/${id}` }),
 };
 
 export const venuesApi = {
-  list: (params) => api.get('/venues', { params }),
-  create: (data) => api.post('/venues', data),
-  update: (id, data) => api.patch(`/venues/${id}`, data),
-  remove: (id) => api.delete(`/venues/${id}`),
+  list: (params) => http({ method: 'get', url: '/venues', params }),
+  create: (data) => http({ method: 'post', url: '/venues', data }),
+  update: (id, data) => http({ method: 'patch', url: `/venues/${id}`, data }),
+  remove: (id) => http({ method: 'delete', url: `/venues/${id}` }),
 };
 
 export const favoritesApi = {
-  list: () => api.get('/favorites/me'),
-  add: (eventId) => api.post(`/favorites/${eventId}`),
-  remove: (eventId) => api.delete(`/favorites/${eventId}`),
+  list: () => http({ method: 'get', url: '/favorites/me' }),
+  add: (eventId) => http({ method: 'post', url: `/favorites/${eventId}` }),
+  remove: (eventId) => http({ method: 'delete', url: `/favorites/${eventId}` }),
 };
 
 export const notificationsApi = {
-  list: () => api.get('/notifications/me'),
-  markRead: (id) => api.post(`/notifications/${id}/read`),
-  markAllRead: () => api.post('/notifications/read-all'),
+  list: () => http({ method: 'get', url: '/notifications/me' }),
+  markRead: (id) => http({ method: 'post', url: `/notifications/${id}/read` }),
+  markAllRead: () => http({ method: 'post', url: '/notifications/read-all' }),
 };
 
 export const reviewsApi = {
-  list: (eventId) => api.get(`/events/${eventId}/reviews`),
-  summary: (eventId) => api.get(`/events/${eventId}/reviews/summary`),
-  create: (eventId, payload) => api.post(`/events/${eventId}/reviews`, payload),
-  update: (eventId, reviewId, payload) => api.patch(`/events/${eventId}/reviews/${reviewId}`, payload),
-  remove: (eventId, reviewId) => api.delete(`/events/${eventId}/reviews/${reviewId}`),
+  list: (eventId) => http({ method: 'get', url: `/events/${eventId}/reviews` }),
+  summary: (eventId) => http({ method: 'get', url: `/events/${eventId}/reviews/summary` }),
+  create: (eventId, payload) => http({ method: 'post', url: `/events/${eventId}/reviews`, data: payload }),
+  update: (eventId, reviewId, payload) =>
+    http({ method: 'patch', url: `/events/${eventId}/reviews/${reviewId}`, data: payload }),
+  remove: (eventId, reviewId) => http({ method: 'delete', url: `/events/${eventId}/reviews/${reviewId}` }),
 };
 
 export const registrationsApi = {
-  myRegistrations: () => api.get('/registrations/me'),
-  detail: (id) => api.get(`/registrations/${id}`),
-  cancel: (id) => api.post(`/registrations/${id}/cancel`),
+  myRegistrations: () => http({ method: 'get', url: '/registrations/me' }),
+  detail: (id) => http({ method: 'get', url: `/registrations/${id}` }),
+  cancel: (id) => http({ method: 'post', url: `/registrations/${id}/cancel` }),
   // Simulated demo payment. outcome: 'success' | 'failed' | 'cancelled'.
-  payDemo: (id, outcome) => api.post(`/registrations/${id}/payment-demo`, { outcome }),
-  receipt: (id) => api.get(`/registrations/${id}/receipt`, { responseType: 'blob' }),
+  payDemo: (id, outcome) => http({ method: 'post', url: `/registrations/${id}/payment-demo`, data: { outcome } }),
+  receipt: (id) => http({ method: 'get', url: `/registrations/${id}/receipt`, responseType: 'blob' }),
 };
 
 export const ticketsApi = {
-  myTickets: () => api.get('/tickets/me'),
-  detail: (id) => api.get(`/tickets/${id}`),
-  qr: (id) => api.get(`/tickets/${id}/qr`),
+  myTickets: () => http({ method: 'get', url: '/tickets/me' }),
+  detail: (id) => http({ method: 'get', url: `/tickets/${id}` }),
+  qr: (id) => http({ method: 'get', url: `/tickets/${id}/qr` }),
   downloadQr: (id, format = 'png') =>
-    api.get(`/tickets/${id}/download`, { params: { format }, responseType: 'blob' }),
+    http({ method: 'get', url: `/tickets/${id}/download`, params: { format }, responseType: 'blob' }),
 };
 
 export const attendanceApi = {
-  verify: (eventId, qrToken) => api.post(`/events/${eventId}/tickets/verify`, { qr_token: qrToken }),
-  checkIn: (eventId, qrToken) => api.post(`/events/${eventId}/check-in`, { qr_token: qrToken }),
-  manualCheckIn: (eventId, ticketId) => api.post(`/events/${eventId}/check-in/manual`, { ticket_id: ticketId }),
-  summary: (eventId) => api.get(`/events/${eventId}/attendance/summary`),
-  list: (eventId) => api.get(`/events/${eventId}/attendance`),
-  exportCsv: (eventId) => api.get(`/events/${eventId}/attendance/export`, { responseType: 'blob' }),
+  verify: (eventId, qrToken) => http({ method: 'post', url: `/events/${eventId}/tickets/verify`, data: { qr_token: qrToken } }),
+  checkIn: (eventId, qrToken) => http({ method: 'post', url: `/events/${eventId}/check-in`, data: { qr_token: qrToken } }),
+  manualCheckIn: (eventId, ticketId) => http({ method: 'post', url: `/events/${eventId}/check-in/manual`, data: { ticket_id: ticketId } }),
+  summary: (eventId) => http({ method: 'get', url: `/events/${eventId}/attendance/summary` }),
+  list: (eventId) => http({ method: 'get', url: `/events/${eventId}/attendance` }),
+  exportCsv: (eventId) => http({ method: 'get', url: `/events/${eventId}/attendance/export`, responseType: 'blob' }),
 };
 
 export const organizerApi = {
-  myEvents: (params) => api.get('/organizer/events', { params }),
-  eventRegistrations: (eventId) => api.get(`/organizer/events/${eventId}/registrations`),
-  eventTickets: (eventId) => api.get(`/organizer/events/${eventId}/tickets`),
+  myEvents: (params) => http({ method: 'get', url: '/organizer/events', params }),
+  eventRegistrations: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/registrations` }),
+  eventTickets: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/tickets` }),
   exportRegistrationsCsv: (eventId) =>
-    api.get(`/organizer/events/${eventId}/registrations/export`, { responseType: 'blob' }),
+    http({ method: 'get', url: `/organizer/events/${eventId}/registrations/export`, responseType: 'blob' }),
 };
 
 export const adminApi = {
-  categories: () => api.get('/categories'),
-  venues: () => api.get('/venues'),
-  events: (params) => api.get('/events', { params }),
-  users: (params) => api.get('/auth/users', { params }),
-  updateUser: (id, data) => api.patch(`/auth/users/${id}`, data),
-  check: () => api.get('/auth/admin-check'),
-  payments: (params) => api.get('/admin/payments', { params }),
+  categories: () => http({ method: 'get', url: '/categories' }),
+  venues: () => http({ method: 'get', url: '/venues' }),
+  events: (params) => http({ method: 'get', url: '/events', params }),
+  users: (params) => http({ method: 'get', url: '/auth/users', params }),
+  updateUser: (id, data) => http({ method: 'patch', url: `/auth/users/${id}`, data }),
+  check: () => http({ method: 'get', url: '/auth/admin-check' }),
+  payments: (params) => http({ method: 'get', url: '/admin/payments', params }),
+};
+
+export const dashboardApi = {
+  summary: () => http({ method: 'get', url: '/attendee/dashboard' }),
 };
 
 export const fetchEvents = async (filters = {}) => {

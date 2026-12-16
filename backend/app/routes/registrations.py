@@ -18,9 +18,48 @@ from app.services.registration_service import (
 router = APIRouter(prefix="/registrations", tags=["Registrations"])
 
 
+def _enrich_registration(reg, db):
+    """Attach event summary fields (no N+1: event is eager-loaded)."""
+    event = getattr(reg, "event", None)
+    if event is None:
+        event = db.get(Event, reg.event_id)
+    location = None
+    if event is not None:
+        venue = getattr(event, "venue", None)
+        if venue is not None:
+            parts = [
+                p
+                for p in [getattr(venue, "name", None), getattr(venue, "city", None)]
+                if p
+            ]
+            location = ", ".join(parts) if parts else None
+        location = location or getattr(event, "location", None)
+    return {
+        "id": reg.id,
+        "user_id": reg.user_id,
+        "event_id": reg.event_id,
+        "ticket_type_id": reg.ticket_type_id,
+        "registration_number": reg.registration_number,
+        "status": reg.status,
+        "quantity": reg.quantity,
+        "total_amount": reg.total_amount,
+        "registered_at": reg.registered_at,
+        "cancelled_at": reg.cancelled_at,
+        "expires_at": reg.expires_at,
+        "created_at": reg.created_at,
+        "updated_at": reg.updated_at,
+        "tickets": reg.tickets,
+        "event_title": getattr(event, "title", None) if event else None,
+        "event_start_time": getattr(event, "start_datetime", None) if event else None,
+        "event_end_time": getattr(event, "end_datetime", None) if event else None,
+        "event_location": location,
+    }
+
+
 @router.get("/me", response_model=list[RegistrationWithTicketsResponse])
 def my_registrations_endpoint(db: DatabaseSession, user: CurrentUser):
-    return list_my_registrations(db, user=user)
+    regs = list_my_registrations(db, user=user)
+    return [_enrich_registration(r, db) for r in regs]
 
 
 @router.get("/{registration_id}", response_model=RegistrationWithTicketsResponse)

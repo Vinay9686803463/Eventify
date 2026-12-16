@@ -16,7 +16,7 @@ function decodeToken(token) {
   try {
     const payload = JSON.parse(atob(token.split('.')[1]))
     return {
-      id: payload.sub,
+      id: Number(payload.sub) || payload.sub,
       email: payload.email,
       full_name: payload.full_name || payload.name || '',
       role: payload.role || 'attendee',
@@ -45,50 +45,49 @@ export const AuthProvider = ({ children }) => {
   const initial = readInitialAuth()
   const [user, setUser] = useState(initial.user)
   const [token, setToken] = useState(initial.token)
-  const isLoading = false
+  const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
-    // Session restore: if the access token is missing/expired but a
-    // refresh token survives, exchange it for a fresh pair first.
-    if (!initial.token) {
-      const storedRefresh = (() => { try { return localStorage.getItem('refresh_token') } catch { return null } })()
-      if (storedRefresh) {
-        let cancelled = false
-        authApi.refresh({ refresh_token: storedRefresh })
-          .then((res) => {
-            const data = res?.data || {}
-            if (!data.access_token || cancelled) return
-            try {
-              localStorage.setItem('token', data.access_token)
-              if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
-            } catch { /* ignore */ }
-            setToken(data.access_token)
-            const decoded = decodeToken(data.access_token)
-            if (decoded) setUser(decoded)
-          })
-          .catch(() => { /* refresh failed: remain logged out */ })
-        return () => { cancelled = true }
-      }
+    let cancelled = false
+
+    const finish = () => {
+      if (!cancelled) setIsLoading(false)
+    }
+
+    // Case 1: a valid access token is already stored. The JWT already carries
+    // id, email, full_name and role, so hydrate from it directly instead of
+    // issuing a redundant /auth/me request on every mount.
+    if (initial.token) {
+      // State was already seeded from the stored JWT above.
+      finish()
       return
     }
-    let cancelled = false
-    api.get('/auth/me')
-      .then((res) => {
-        const me = res?.data
-        if (!cancelled && me) {
-          setUser((prev) => ({
-            ...prev,
-            ...me,
-            role: me.role || prev?.role || 'attendee',
-          }))
-        }
-      })
-      .catch(() => {
-        // Ignore: token may be expired/invalid or backend unavailable.
-      })
-    return () => {
-      cancelled = true
+
+    // Case 2: no access token but a refresh token survives. Exchange it once
+    // (single-flight in the Axios layer) to restore the session.
+    const storedRefresh = (() => {
+      try { return localStorage.getItem('refresh_token') } catch { return null }
+    })()
+    if (storedRefresh) {
+      authApi.refresh({ refresh_token: storedRefresh })
+        .then((res) => {
+          const data = res?.data || {}
+          if (!data.access_token || cancelled) return
+          try {
+            localStorage.setItem('token', data.access_token)
+            if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
+          } catch { /* ignore */ }
+          setToken(data.access_token)
+          const decoded = decodeToken(data.access_token)
+          if (decoded) setUser(decoded)
+        })
+        .catch(() => { /* refresh failed: remain logged out */ })
+        .finally(finish)
+      return
     }
+
+    finish()
+    return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -105,15 +104,6 @@ export const AuthProvider = ({ children }) => {
     const decoded = decodeToken(accessToken)
     const nextUser = decoded || { email: credentials.email, role: 'attendee' }
     setUser(nextUser)
-
-    try {
-      const meRes = await api.get('/auth/me')
-      if (meRes?.data) {
-        setUser((prev) => ({ ...prev, ...meRes.data, role: meRes.data.role || prev?.role || 'attendee' }))
-      }
-    } catch {
-      // ignore profile hydration failure
-    }
     return { ...data, user: nextUser }
   }, [])
 
@@ -130,6 +120,7 @@ export const AuthProvider = ({ children }) => {
     }
     setToken(null)
     setUser(null)
+    setIsLoading(false)
     authApi.logout().catch(() => {
       // ignore server logout failure
     })

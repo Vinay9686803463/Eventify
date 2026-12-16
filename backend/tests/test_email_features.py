@@ -16,6 +16,17 @@ from tests.test_registrations import (
 )
 
 
+def _wait_captured(captured, count=1, timeout=3.0):
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if len(captured) >= count:
+            return True
+        time.sleep(0.05)
+    return len(captured) >= count
+
+
 @pytest.fixture()
 def captured(monkeypatch):
     sent: list = []
@@ -52,7 +63,7 @@ def test_password_reset_email_sent_with_generic_endpoint_response(
         "/api/v1/auth/forgot-password", json={"email": "resetbuyer@example.com"}
     )
     assert resp.status_code == 200, resp.text
-    assert len(captured) == 1
+    assert _wait_captured(captured, 1)
     message = captured[0]
     assert message["Subject"] == "Reset your Eventify password"
     body = _body_text(message)
@@ -92,7 +103,7 @@ def test_email_verification_optional_no_lockout(client, db_session, register, ca
     assert resp.json()["email_verified"] is False
 
     # Registration triggered a verification email (captured, not delivered for real).
-    assert len(captured) >= 1
+    assert _wait_captured(captured, 2)
 
     # Unverified users can still log in (no lockout).
     headers = _auth_headers(client, "verifyme@example.com")
@@ -143,7 +154,7 @@ def test_booking_emails_sent_and_failure_is_best_effort(
         headers=buyer_h,
     )
     assert resp.status_code == 200, resp.text
-    assert len(captured) == 1
+    assert _wait_captured(captured, 1)
     assert "Booking confirmed" in captured[0]["Subject"]
     assert reg_id is not None
 

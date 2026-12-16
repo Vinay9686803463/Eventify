@@ -416,3 +416,49 @@ def test_availability_endpoint(client, db_session):
     assert data["capacity"] == 10
     assert data["available_seats"] == 10
     assert data["is_registration_open"] is True
+
+
+def test_my_registrations_includes_event_summary_fields(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=5, is_free=True)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=5
+    )
+    register(email="regsummary@example.com")
+    headers = _auth_headers(client, "regsummary@example.com")
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    mine = client.get("/api/v1/registrations/me", headers=headers)
+    assert mine.status_code == 200
+    row = mine.json()[0]
+    assert row["event_title"] == "Test Event"
+    assert row["event_start_time"] is not None
+
+
+def test_attendee_dashboard_summary_scoped_counts(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=5, is_free=True)
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=5
+    )
+    register(email="dashsummary@example.com")
+    headers = _auth_headers(client, "dashsummary@example.com")
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    dash = client.get("/api/v1/attendee/dashboard", headers=headers)
+    assert dash.status_code == 200, dash.text
+    data = dash.json()
+    assert data["stats"]["registrations"] == 1
+    assert data["stats"]["tickets"] == 1
+    assert data["stats"]["upcoming_events"] == 1
+    assert data["recent_registrations"][0]["event"]["title"] == "Test Event"
+    # Unauthenticated must be rejected
+    assert client.get("/api/v1/attendee/dashboard").status_code == 401

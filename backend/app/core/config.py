@@ -61,8 +61,22 @@ class Settings(BaseSettings):
     smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME")
     smtp_password: str | None = Field(default=None, alias="SMTP_PASSWORD")
     smtp_use_tls: bool = Field(default=True, alias="SMTP_USE_TLS")
+    # SMTP_USE_SSL takes precedence for implicit-TLS (port 465). When SSL is
+    # enabled we do not also start STARTTLS.
+    smtp_use_ssl: bool = Field(default=False, alias="SMTP_USE_SSL")
+    # Accept both canonical and legacy/env-example names.
     smtp_from_email: str | None = Field(default=None, alias="SMTP_FROM_EMAIL")
+    email_from_address: str | None = Field(default=None, alias="EMAIL_FROM_ADDRESS")
     smtp_from_name: str = Field(default="Eventify", alias="SMTP_FROM_NAME")
+    email_from_name: str | None = Field(default=None, alias="EMAIL_FROM_NAME")
+    email_reply_to: str | None = Field(default=None, alias="EMAIL_REPLY_TO")
+
+    # Optional DB pool tuning (safe defaults for Neon/Postgres).
+    db_pool_size: int = Field(default=5, ge=1, le=20, alias="DB_POOL_SIZE")
+    db_max_overflow: int = Field(default=5, ge=0, le=20, alias="DB_MAX_OVERFLOW")
+    db_pool_timeout_seconds: int = Field(
+        default=15, ge=1, le=60, alias="DB_POOL_TIMEOUT_SECONDS"
+    )
 
     qr_signing_secret: str | None = Field(
         default=None,
@@ -85,6 +99,7 @@ class Settings(BaseSettings):
         default="http://localhost:5173",
         alias="FRONTEND_URL",
     )
+    frontend_base_url: str | None = Field(default=None, alias="FRONTEND_BASE_URL")
     cors_origins_raw: str = Field(default="", alias="CORS_ORIGINS")
 
     # In-process rate limiting foundation. For multiple workers this should
@@ -146,22 +161,36 @@ class Settings(BaseSettings):
         return normalized
 
     @property
+    def resolved_frontend_url(self) -> str:
+        # FRONTEND_BASE_URL is the canonical name; FRONTEND_URL kept for compat.
+        return (self.frontend_base_url or self.frontend_url).strip().rstrip("/")
+
+    @property
+    def resolved_from_email(self) -> str | None:
+        return self.smtp_from_email or self.email_from_address
+
+    @property
+    def resolved_from_name(self) -> str:
+        return self.email_from_name or self.smtp_from_name or "Eventify"
+
+    @property
     def email_configured(self) -> bool:
         return (
             self.email_provider == "smtp"
             and bool(self.smtp_host)
-            and bool(self.smtp_from_email)
+            and bool(self.resolved_from_email)
         )
 
     @property
     def cors_origins(self) -> list[str]:
         """Return the explicit list of allowed browser origins."""
-        origins = {self.frontend_url}
+        primary = self.resolved_frontend_url
+        origins = {primary}
         # Local development is commonly reached via either loopback name;
         # alias them only for the default local-dev origin (never in prod,
-        # where FRONTEND_URL is the deployed https origin).
-        if self.frontend_url == "http://localhost:5173":
-            origins.add("http://127.0.0.1:5173")
+        # where the configured frontend origin is the deployed https origin).
+        if primary in {"http://localhost:5173", "http://127.0.0.1:5173"}:
+            origins.update({"http://localhost:5173", "http://127.0.0.1:5173"})
 
         for origin in self.cors_origins_raw.split(","):
             origin = origin.strip().rstrip("/")

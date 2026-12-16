@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import logging
 import smtplib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.message import EmailMessage
+from threading import Thread
 
 from app.core.config import settings
 
@@ -31,28 +33,73 @@ def is_configured() -> bool:
 def _send_smtp(message: EmailMessage) -> None:
     """Deliver one message via the configured SMTP relay (blocking)."""
     assert settings.smtp_host is not None  # guarded by is_configured()
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+    timeout = 15
+    if settings.smtp_use_ssl:
+        with smtplib.SMTP_SSL(
+            settings.smtp_host, settings.smtp_port, timeout=timeout
+        ) as server:
+            if settings.smtp_username:
+                server.login(settings.smtp_username, settings.smtp_password or "")
+            server.send_message(message)
+        return
+    with smtplib.SMTP(
+        settings.smtp_host, settings.smtp_port, timeout=timeout
+    ) as server:
+        server.ehlo()
         if settings.smtp_use_tls:
             server.starttls()
+            server.ehlo()
         if settings.smtp_username:
             server.login(settings.smtp_username, settings.smtp_password or "")
         server.send_message(message)
 
 
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="eventify-email")
+
+
 def _deliver(message: EmailMessage) -> bool:
+    """Queue delivery in the background; returns True if accepted.
+
+    SMTP latency (up to the socket timeout) must never delay booking or
+    auth responses. Trade-off: queued mail can be lost on abrupt process
+    shutdown — acceptable for best-effort transactional notifications;
+    in-app notifications remain the durable record.
+    """
     if not is_configured():
         logger.warning(
             "Email delivery skipped: EMAIL_PROVIDER is not configured "
             "(set EMAIL_PROVIDER=smtp with SMTP_HOST/SMTP_FROM_EMAIL)"
         )
         return False
-    try:
-        _send_smtp(message)
-        return True
-    except Exception:
-        # Never log addresses, tokens, or bodies; exception type only.
-        logger.warning("Email delivery failed", exc_info=False)
-        return False
+
+    def _run() -> None:
+        try:
+            _send_smtp(message)
+        except Exception:
+            logger.warning("Email delivery failed", exc_info=False)
+
+    _executor.submit(_run)
+    return True
+
+
+def _deliver_async(message: EmailMessage) -> bool:
+    """Fire-and-forget delivery so SMTP latency never blocks API responses.
+
+    Reliability note: this is in-process best-effort (no durable queue).
+    Failures are logged; booking/auth state is never rolled back.
+    Returns False when delivery is not configured; True when queued.
+    """
+    if not is_configured():
+        return _deliver(message)
+
+    def _run() -> None:
+        try:
+            _send_smtp(message)
+        except Exception:
+            logger.warning("Email delivery failed (async)", exc_info=False)
+
+    Thread(target=_run, name="eventify-email", daemon=True).start()
+    return True
 
 
 def _build(
@@ -69,8 +116,10 @@ def _build(
 ) -> EmailMessage:
     message = EmailMessage()
     message["Subject"] = subject
-    message["From"] = f"{settings.smtp_from_name} <{settings.smtp_from_email}>"
+    message["From"] = f"{settings.resolved_from_name} <{settings.resolved_from_email}>"
     message["To"] = to_email
+    if settings.email_reply_to:
+        message["Reply-To"] = settings.email_reply_to
 
     button_html = ""
     if button_label and button_url:
@@ -111,7 +160,7 @@ border-radius:16px;padding:36px 32px">
 
 
 def frontend_url() -> str:
-    return settings.frontend_url.rstrip("/")
+    return settings.resolved_frontend_url
 
 
 def send_password_reset_email(*, user, token: str) -> bool:
@@ -137,7 +186,7 @@ def send_password_reset_email(*, user, token: str) -> bool:
             "Open the link below (expires in 15 minutes, single use):"
         ),
     )
-    return _deliver(message)
+    return _deliver_async(message)
 
 
 def send_email_verification_email(*, user, token: str) -> bool:
@@ -164,7 +213,7 @@ def send_email_verification_email(*, user, token: str) -> bool:
             "while unverified):"
         ),
     )
-    return _deliver(message)
+    return _deliver_async(message)
 
 
 def send_welcome_email(*, user) -> bool:
@@ -189,7 +238,7 @@ def send_welcome_email(*, user) -> bool:
             "Your Eventify account is ready. Discover events and book tickets:"
         ),
     )
-    return _deliver(message)
+    return _deliver_async(message)
 
 
 def send_event_cancelled_email(*, user, event) -> bool:
@@ -217,7 +266,7 @@ def send_event_cancelled_email(*, user, event) -> bool:
             "organizer and your active bookings were released."
         ),
     )
-    return _deliver(message)
+    return _deliver_async(message)
 
 
 def _event_when(event) -> str:
@@ -268,4 +317,4 @@ def send_booking_email(*, user, registration, event, confirmed: bool) -> bool:
         footnote=footnote,
         text_intro=text_intro,
     )
-    return _deliver(message)
+    return _deliver_async(message)

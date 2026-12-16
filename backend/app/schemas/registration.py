@@ -93,6 +93,10 @@ class RegistrationResponse(BaseModel):
 
 class RegistrationWithTicketsResponse(RegistrationResponse):
     tickets: list[TicketResponse] = []
+    event_title: str | None = None
+    event_start_time: datetime | None = None
+    event_end_time: datetime | None = None
+    event_location: str | None = None
 
 
 class TicketResponse(BaseModel):

@@ -7,18 +7,22 @@ rows are created by domain flows (registration, check-in, etc.).
 
 from __future__ import annotations
 
-from sqlalchemy import delete, select
-from sqlalchemy.orm import Session
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import AppError
-from app.models.event import Event
+from app.models.event import Event, EventStatus
 from app.models.favorite import Favorite
 from app.models.notification import Notification
+from app.models.registration import Registration, RegistrationStatus
+from app.models.ticket import Ticket
 from app.models.user import User
 
 
-def _favorite_payload(db: Session, favorite: Favorite) -> dict:
-    event = db.get(Event, favorite.event_id)
+def _favorite_payload(favorite: Favorite) -> dict:
+    event = favorite.event
     return {
         "id": favorite.id,
         "user_id": favorite.user_id,
@@ -33,11 +37,12 @@ def list_favorites(db: Session, *, user: User) -> list[dict]:
     favorites = list(
         db.scalars(
             select(Favorite)
+            .options(joinedload(Favorite.event))
             .where(Favorite.user_id == user.id)
             .order_by(Favorite.created_at.desc(), Favorite.id.desc())
         )
     )
-    return [_favorite_payload(db, fav) for fav in favorites]
+    return [_favorite_payload(fav) for fav in favorites]
 
 
 def add_favorite(db: Session, *, user: User, event_id: int) -> dict:
@@ -46,18 +51,19 @@ def add_favorite(db: Session, *, user: User, event_id: int) -> dict:
         raise AppError("Event not found", status_code=404, code="not_found")
 
     existing = db.scalar(
-        select(Favorite).where(
-            Favorite.user_id == user.id, Favorite.event_id == event_id
-        )
+        select(Favorite)
+        .options(joinedload(Favorite.event))
+        .where(Favorite.user_id == user.id, Favorite.event_id == event_id)
     )
     if existing is not None:
-        return _favorite_payload(db, existing)
+        return _favorite_payload(existing)
 
     favorite = Favorite(user_id=user.id, event_id=event_id)
+    favorite.event = event
     db.add(favorite)
     db.commit()
     db.refresh(favorite)
-    return _favorite_payload(db, favorite)
+    return _favorite_payload(favorite)
 
 
 def remove_favorite(db: Session, *, user: User, event_id: int) -> None:
@@ -123,3 +129,190 @@ def create_notification(
     db.add(notification)
     db.flush()
     return notification
+
+
+_ACTIVE_REGISTRATION_STATUSES = (
+    RegistrationStatus.CONFIRMED.value,
+    RegistrationStatus.PENDING.value,
+    RegistrationStatus.WAITLISTED.value,
+)
+
+
+def _iso(value) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _event_summary(event: Event) -> dict:
+    return {
+        "id": event.id,
+        "title": event.title,
+        "start_time": _iso(event.start_time),
+        "end_time": _iso(event.end_time),
+        "status": event.status,
+        "ticket_price": str(event.base_price),
+        "is_free": bool(event.is_free),
+        "banner_url": event.banner_url,
+        "venue": (
+            {"name": event.venue.name, "city": event.venue.city}
+            if event.venue is not None
+            else None
+        ),
+        "category": (
+            {"name": event.category.name} if event.category is not None else None
+        ),
+    }
+
+
+def _registration_summary(reg: Registration) -> dict:
+    event = reg.event
+    return {
+        "id": reg.id,
+        "registration_number": reg.registration_number,
+        "status": reg.status,
+        "quantity": reg.quantity,
+        "total_amount": str(reg.total_amount),
+        "created_at": _iso(reg.created_at),
+        "event": (
+            {
+                "id": event.id,
+                "title": event.title,
+                "start_time": _iso(event.start_time),
+            }
+            if event is not None
+            else None
+        ),
+    }
+
+
+def _ticket_summary(ticket: Ticket) -> dict:
+    reg = ticket.registration
+    event = reg.event if reg is not None else None
+    return {
+        "id": ticket.id,
+        "ticket_number": ticket.ticket_number,
+        "status": ticket.status,
+        "created_at": _iso(ticket.created_at),
+        "event_id": event.id if event is not None else None,
+        "event_title": event.title if event is not None else None,
+    }
+
+
+def _notification_summary(note: Notification) -> dict:
+    return {
+        "id": note.id,
+        "type": note.type,
+        "title": note.title,
+        "message": note.message,
+        "is_read": bool(note.is_read),
+        "created_at": _iso(note.created_at),
+    }
+
+
+def get_dashboard_summary(db: Session, *, user: User) -> dict:
+    """Efficient, single-round-trip attendee dashboard summary.
+
+    All counts use aggregate queries; recent records use eager loading so no
+    N+1 queries are issued. The caller (route dependency) already validates
+    the session and scopes all reads to ``user.id``.
+    """
+    now = datetime.now(UTC)
+
+    # Single aggregate round-trip for all counts (subqueries) — important
+    # when each Neon round-trip costs hundreds of ms.
+    counts_row = db.execute(
+        select(
+            func.count(Registration.id),
+            select(func.count(Registration.id))
+            .join(Event, Event.id == Registration.event_id)
+            .where(
+                Registration.user_id == user.id,
+                Registration.status.in_(_ACTIVE_REGISTRATION_STATUSES),
+                Event.start_time > now,
+            )
+            .scalar_subquery(),
+            select(func.count(Ticket.id))
+            .join(Registration, Ticket.registration_id == Registration.id)
+            .where(Registration.user_id == user.id)
+            .scalar_subquery(),
+            select(func.count(Favorite.id))
+            .where(Favorite.user_id == user.id)
+            .scalar_subquery(),
+            select(func.count(Notification.id))
+            .where(
+                Notification.user_id == user.id,
+                Notification.is_read.is_(False),
+            )
+            .scalar_subquery(),
+        ).where(Registration.user_id == user.id)
+    ).one()
+    (
+        registrations_total,
+        upcoming_events,
+        tickets_total,
+        saved_events_total,
+        unread_notifications,
+    ) = (int(v or 0) for v in counts_row)
+
+    recent_registrations = [
+        _registration_summary(reg)
+        for reg in db.scalars(
+            select(Registration)
+            .options(joinedload(Registration.event))
+            .where(Registration.user_id == user.id)
+            .order_by(Registration.created_at.desc(), Registration.id.desc())
+            .limit(5)
+        )
+    ]
+
+    recent_tickets = [
+        _ticket_summary(ticket)
+        for ticket in db.scalars(
+            select(Ticket)
+            .options(joinedload(Ticket.registration).joinedload(Registration.event))
+            .join(Registration, Ticket.registration_id == Registration.id)
+            .where(Registration.user_id == user.id)
+            .order_by(Ticket.created_at.desc(), Ticket.id.desc())
+            .limit(5)
+        )
+    ]
+
+    notifications = [
+        _notification_summary(note)
+        for note in db.scalars(
+            select(Notification)
+            .where(Notification.user_id == user.id)
+            .order_by(Notification.created_at.desc(), Notification.id.desc())
+            .limit(10)
+        )
+    ]
+
+    recommended = [
+        _event_summary(event)
+        for event in db.scalars(
+            select(Event)
+            .options(joinedload(Event.category), joinedload(Event.venue))
+            .where(
+                Event.status == EventStatus.PUBLISHED.value,
+                Event.is_active.is_(True),
+                Event.start_time > now,
+            )
+            .order_by(Event.start_time.asc())
+            .limit(4)
+        )
+    ]
+
+    return {
+        "stats": {
+            "upcoming_events": upcoming_events,
+            "registrations": registrations_total,
+            "tickets": tickets_total,
+            "saved_events": saved_events_total,
+            "unread_notifications": unread_notifications,
+        },
+        "recent_registrations": recent_registrations,
+        "recent_tickets": recent_tickets,
+        "notifications": notifications,
+        "recommended_events": recommended,
+    }

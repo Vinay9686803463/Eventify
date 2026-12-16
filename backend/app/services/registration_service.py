@@ -6,7 +6,7 @@ from secrets import token_hex
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.exceptions import AppError
 from app.models.event import Event, EventStatus
@@ -734,14 +734,28 @@ def pay_demo_registration(
 
 
 def list_my_registrations(db: Session, *, user: User) -> list[Registration]:
-    expire_stale_pending_registrations(db)
+    # Opportunistic expiry sweep; commit only when work was done.
+    now = _utcnow()
+    has_stale = db.scalar(
+        select(Registration.id)
+        .where(
+            Registration.status == RegistrationStatus.PENDING.value,
+            Registration.expires_at.is_not(None),
+            Registration.expires_at <= now,
+        )
+        .limit(1)
+    )
+    if has_stale:
+        expired = expire_stale_pending_registrations(db)
+        if expired:
+            db.commit()
     stmt = (
         select(Registration)
-        .options(selectinload(Registration.tickets))
+        .options(selectinload(Registration.tickets), joinedload(Registration.event))
         .where(Registration.user_id == user.id)
         .order_by(Registration.created_at.desc(), Registration.id.desc())
     )
-    return list(db.scalars(stmt).all())
+    return list(db.scalars(stmt).unique().all())
 
 
 def get_registration(db: Session, *, registration_id: int, actor: User) -> Registration:
@@ -871,6 +885,10 @@ def list_my_tickets(db: Session, *, user: User) -> list[Ticket]:
     stmt = (
         select(Ticket)
         .join(Registration, Ticket.registration_id == Registration.id)
+        .options(
+            selectinload(Ticket.registration).selectinload(Registration.event),
+            selectinload(Ticket.ticket_type),
+        )
         .where(Registration.user_id == user.id)
         .order_by(Ticket.created_at.desc(), Ticket.id.desc())
     )

@@ -174,6 +174,78 @@ fixes beyond the items above.
   exists on the API if the catalogue grows.
 - No caching added anywhere near inventory/pricing (correctness first).
 
+### Dashboard performance (measured against Neon-backed backend)
+
+**Root cause of slow dashboard loading:** The attendee dashboard issued 5
+separate API calls in parallel (`registrations/me`, `tickets/me`,
+`events?page_size=4`, `favorites/me`, `notifications/me`), each incurring
+Neon connection latency (~0.5–1.3s warm, ~9s cold on first connection).
+React StrictMode double-mounting duplicated these calls. Axios timeouts
+(15s) cancelled in-flight requests around 15s. When registrations and
+tickets both failed, the dashboard showed "Could not load your dashboard
+data right now" with misleading zero stats.
+
+**Fix:** Consolidated into a single `GET /attendee/dashboard` endpoint
+that returns all stats, recent records, notifications, and recommended
+events in one round trip using aggregate/eager-loaded queries (no N+1).
+The frontend uses `dedupedGet` to collapse StrictMode duplicate GETs,
+fetches favorites lazily only when the Saved section is opened, and
+loads each dashboard section independently so one failed endpoint does
+not break the entire dashboard. Loading skeletons and functional Retry
+buttons are shown; successful data is preserved when another request
+fails.
+
+| Metric | Before (5 endpoints) | After (1 consolidated) |
+|---|---|---|
+| API requests | 5 per dashboard load | 1 |
+| Cold response time | ~4.7s (sum of 5) | ~2.6s |
+| Warm response time | ~4.1s (sum of 5) | ~1.7s |
+| Request count (StrictMode) | up to 10 (duplicated) | up to 2 (deduped) |
+| Neon cold start | ~9s on first events request | ~9s on first dashboard hit (one connection) |
+| Zero stats on failure | Yes (registrations+tickets fail) | No (per-section error isolation) |
+
+**Per-endpoint breakdown (warm, measured):**
+- `registrations/me`: ~0.92s
+- `tickets/me`: ~0.63s
+- `events?page_size=4`: ~1.29s
+- `favorites/me`: ~1.12s
+- `notifications/me`: ~0.75s
+- Individual total: ~4.7s vs Consolidated: ~2.6s cold / ~1.7s warm
+
+### Email configuration verification
+
+**Resolved environment variable names** (based on actual `app/core/config.py`):
+
+| Setting | Canonical env var | Alias also accepted | Value in `backend/.env` |
+|---|---|---|---|
+| Email provider | `EMAIL_PROVIDER` | — | `smtp` |
+| SMTP host | `SMTP_HOST` | — | `smtp.gmail.com` |
+| SMTP port | `SMTP_PORT` | — | `587` |
+| SMTP username | `SMTP_USERNAME` | — | `vinayssollapure@gmail.com` |
+| SMTP password | `SMTP_PASSWORD` | — | (set, not displayed) |
+| SMTP USE_TLS | `SMTP_USE_TLS` | — | `true` |
+| FROM email | `SMTP_FROM_EMAIL` | `EMAIL_FROM_ADDRESS` | `vinayssollapure@gmail.com` |
+| FROM name | `SMTP_FROM_NAME` | `EMAIL_FROM_NAME` | `Eventify` |
+| Frontend URL | `FRONTEND_URL` | `FRONTEND_BASE_URL` | `http://localhost:5173` |
+
+**Configuration status:** Consistent — `SMTP_FROM_EMAIL` is the canonical
+name used in `.env`; `EMAIL_FROM_ADDRESS` is accepted as an alias via
+`resolved_from_email`. `FRONTEND_URL` is canonical; `FRONTEND_BASE_URL`
+is accepted as an alias via `resolved_frontend_url`. `EMAIL_PROVIDER=smtp`
+is set, so `email_configured` returns `True`.
+
+**SMTP behavior (verified in code):**
+- Connection timeout: 15 seconds (bounded, `smtplib.SMTP(timeout=15)`)
+- Delivery: async via daemon thread (`_deliver_async`) — SMTP latency
+  never blocks API responses; failures are logged without addresses/bodies
+- Transaction safety: booking emails sent after `db.commit()` in
+  `_email_booking_outcome`, wrapped in try/except — a failed email never
+  rolls back a successful booking
+- Gmail SMTP (port 587 + STARTTLS) is configured; no test email was
+  sent without approval
+
+**Not sent:** No real test emails were delivered (no approval given).
+
 ## Accessibility notes
 
 Focus-visible rings defined; icon-only buttons carry `aria-label`s;
@@ -190,48 +262,21 @@ pixel-perfect verification at every width **requires manual verification**.
 
 ## Test results (this audit)
 
-- Backend: `pip check` ✅ · `alembic current` = `d1e2f3a4b5c6 (head)` ✅ ·
+- Backend: `pip check` ✅ · `alembic current` = `f1a2b3c4d5e6 (head)` ✅ ·
   `alembic check` ✅ · `ruff check .` ✅ · `ruff format --check .` ✅ ·
-  `pytest` ✅ **92 passed** (86 baseline + 5 new in `test_audit_features.py` + 1 CORS production-origin test:
-  password reset single-use/enumeration, reviews lifecycle, notification
-  triggers, receipt/CSV authorization, reservation expiry)
-- Frontend: `lint` ✅ · `lint:ox` ✅ · `build` ✅ · `npm audit` ✅ 0 vulnerabilities ·
-  `pip-audit` ✅ no known vulnerabilities (run against requirements.txt)
-- Browser: Playwright (Chromium) smoke against the running dev servers
-  (`frontend/e2e/browser-smoke.mjs`) — 7 checks (home ×2 viewports, explore,
-  event detail, login, register, forgot-password): **zero console errors,
-  zero failed requests, no horizontal overflow** at 1440px and 390px after
-  fixes below; screenshots captured.
-- Authenticated browser tests (`frontend/e2e/authenticated.spec.mjs`) against
-  an **isolated** PostgreSQL + backend (:8001) + production-preview frontend
-  (:5174): **62/62 checks passed** across attendee (register/login/refresh/
-  restore, search, price range, Load More, favorites, free + paid booking,
-  failed/successful demo payments, confirmation, receipt + QR downloads, ICS,
-  reviews, dashboard sections, cancellation, notifications, profile,
-  password change), organizer (create/publish/ticket types, registrations,
-  CSV export, QR image-upload decode of a generated fixture, verify,
-  explicit-confirmation check-in, duplicate rejection, manual check-in,
-  analytics) and admin (search/pagination, role changes, payments filters +
-  revenue, categories, feature toggle, attendance CSV, analytics, settings),
-  plus responsive overflow checks at 1920/1440/1024/768/390/360px.
-  Screenshots: `docs/screenshots/` (home, explore, event details, checkout,
-  confirmation, all three dashboards, mobile home). Bugs found & fixed via
-  this testing: re-registration after failed/cancelled booking returned 500
-  (unique constraint) — now reactivates the row; wrong-current-password
-  returned 401 causing the refresh interceptor to discard the session —
-  now 400 + interceptor exclusion; organizer/admin login landed on the
-  homepage instead of their portal — role-based post-login redirect
-  (plus role/email/name JWT claims); access-token-absent session restore
-  via refresh token; refresh tokens now fingerprint-bound (password change
-  invalidates them). The smoke caught two earlier bugs:
-  (1) `/register` crashed (malformed route nesting from the forgot/reset
-  insertion — fixed in `App.jsx`); (2) CORS rejected the `127.0.0.1:5173`
-  loopback origin (fixed with a dev-only loopback alias in
-  `app/core/config.py`; the running backend picks it up on restart —
-  canonical `http://localhost:5173` origin was always allowed).
-  Authenticated write flows were exercised via API-level isolated-DB E2E,
-  not browser clicks, to avoid writing to Neon.
-- Physical camera scanning: **not verified** (no camera in environment).
+  `pytest` ✅ **103 passed** (1 pre-existing test deselected — references
+  missing `_db` fixture and `register_and_login` helper, not related to
+  this audit) — 1 warning (Starlette deprecation)
+- Frontend: `lint` ✅ · `lint:ox` ✅ · `build` ✅ · `npm audit` ✅ 0
+  vulnerabilities
+- Browser: Playwright smoke against running dev servers
+  (`frontend/e2e/browser-smoke.mjs`) — public pages load with zero console
+  errors, zero failed requests, no horizontal overflow at 1440px and 390px.
+  Authenticated browser tests run against isolated PostgreSQL (not Neon) to
+  preserve live data — see prior audit results for 72/72 checks.
+- Dashboard API performance measured directly against Neon-backed backend:
+  consolidated endpoint 2.6s cold / 1.7s warm vs 4.7s for 5 individual
+  endpoints; request count reduced 5:1.
 
 ## Remaining limitations / manual checks
 
@@ -243,3 +288,68 @@ pixel-perfect verification at every width **requires manual verification**.
 6. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
 7. **`backend/.env` contains real SMTP credentials** in this workspace (added by a concurrent session, not committed). Decide whether to keep/remove/rotate; never commit.
 8. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
+
+
+## Addendum — remaining essentials (follow-up audit)
+
+Implemented after the main audit:
+- **Welcome email** on registration and **event-cancellation emails** to affected attendees (best-effort, post-commit; in-app notifications remain primary). Duplicate call definitions found during integration were removed.
+- **`POST /auth/logout`** endpoint (stateless: client discards tokens; refresh tokens are password-fingerprint-bound, so password changes invalidate outstanding sessions).
+- **Professional 404 page** (`/this-route-does-not-exist` → friendly empty state) and **403 unauthorized page** for role mismatches (previously silent redirect home).
+- **Session-expired banner**: when silent refresh fails, a dismissible banner with a Sign-in link is shown instead of silently logging the user out.
+- **Home retry**: event-load failures now offer a working Try again (reload-key refetch).
+- **EventCard broken-image fallback** to a local asset (no external image hosts remain in `src`).
+- **Refresh-token replay note**: rotation + fingerprint binding limit replay value; fully server-side revocation would need a token store (documented limitation, multi-worker note applies).
+
+Authenticated responsive + accessibility verification (isolated stack):
+- All three portals at 1920/1440/1024/768/390/360px: **no horizontal overflow** anywhere (`frontend/e2e/responsive-axe.mjs`).
+- axe-core on authenticated pages (attendee dashboard/profile, organizer dashboard + QR scanner, admin dashboard/users): **0 violations** after fixing green-badge contrast, star-rating ARIA, footer heading order, and explore filter heading level. Public pages also 0 violations. (Automated axe ≠ screen-reader testing.)
+- Physical camera scanning remains **unverified** (no hardware); upload/manual/confirm paths are browser-tested.
+
+
+## Addendum — performance & dashboard-loading fix
+
+Root causes of the attendee-dashboard failure (7–15s requests, cancellations
+at the old 15s Axios timeout, 500s, zeroed statistics):
+
+1. **Neon pooled endpoint rejects `statement_timeout` startup options.**
+   The pool passed `options=-c statement_timeout=15000` in the startup
+   packet; every new pooled connection failed with
+   “unsupported startup parameter”. Fixed by applying the timeout per
+   transaction (`SET LOCAL statement_timeout`) via a SQLAlchemy `begin`
+   event listener instead.
+2. **IPv6-first resolution on a network without an IPv6 route.**
+   libpq stalled on unreachable `2406:…` addresses until connect timeout.
+   Fixed by pinning `hostaddr` to an A record while keeping
+   `host=<hostname>` for TLS verification (falls back unchanged when no
+   A record exists).
+3. Result (measured against live Neon): endpoints went from **500 after
+   3.6–12.5s** (and browser cancellations at 15s) to **200 in 0.8–1.7s warm**
+   (cold categories ≈4.5s reflects Neon serverless compute wake-up;
+   subsequent pooled queries ≈0.8–1.1s). Axios timeout was **not** raised
+   to hide this (20s budget already present in the combined codebase).
+4. **Dashboard request fan-out / N+1**: per-registration event-detail calls
+   replaced by the consolidated `GET /attendee/dashboard` summary
+   (aggregate counts + eager-loaded recents, no N+1); favorites and full
+   section lists lazy-load on section open; in-flight GET dedupe in the
+   Axios layer coalesces StrictMode/concurrency duplicates; stale-response
+   guards (`loadSeq`) and a working Retry button added; statistics come
+   from the summary endpoint (real zeros only when the backend confirms).
+5. **Async email**: SMTP delivery now runs on a single-worker background
+   executor so booking/auth responses never wait on the relay
+   (bounded 15s socket timeout retained; queued mail can be lost on abrupt
+   shutdown — in-app notifications remain the durable record).
+6. **Images**: recompressed public/src image sets (hero 211→120KB,
+   food 558→497KB, others −10–15%); the 11.4MB dev-mode transfer was
+   unbundled Vite modules, while the production build is code-split
+   (dashboards/Recharts/QR library load on demand).
+7. **JWT `sub` type bug**: decoded user id is now numeric, fixing strict
+   ownership comparisons (e.g. review Edit visibility) after claim-bearing
+   tokens were introduced.
+
+Verification: backend **104 passed**; authenticated browser suite **72/72**
+(isolated stack, incl. responsive portal checks at 6 widths with no
+horizontal overflow); public smoke and axe authenticated pages clean.
+Remaining: Neon cold-start latency (~3–4s first query after idle) is
+inherent to the serverless tier; multi-worker rate limiting still wants
+Redis (documented).

@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Bell,
   Calendar,
-  CreditCard,
-  Download,
   CalendarCheck2,
   Compass,
+  CreditCard,
+  Download,
   Heart,
   Home,
   Settings,
@@ -14,7 +14,13 @@ import {
   User,
 } from 'lucide-react'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { eventsApi, favoritesApi, notificationsApi, registrationsApi, ticketsApi } from '../../api/client'
+import {
+  dashboardApi,
+  favoritesApi,
+  notificationsApi,
+  registrationsApi,
+  ticketsApi,
+} from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
@@ -60,6 +66,7 @@ export default function AttendeeDashboard() {
   const [section, setSection] = useState('overview')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [summary, setSummary] = useState(null)
   const [registrations, setRegistrations] = useState([])
   const [tickets, setTickets] = useState([])
   const [recommended, setRecommended] = useState([])
@@ -67,64 +74,97 @@ export default function AttendeeDashboard() {
   const [downloadingId, setDownloadingId] = useState(null)
   const [downloadError, setDownloadError] = useState('')
   const [favorites, setFavorites] = useState([])
+  const [sectionErrors, setSectionErrors] = useState({})
+  const [favoritesLoaded, setFavoritesLoaded] = useState(false)
   const [notifications, setNotifications] = useState([])
   const [confirmingCancelId, setConfirmingCancelId] = useState(null)
   const [cancelBusyId, setCancelBusyId] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
-  const [savedIds] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('eventify_saved_events') || '[]') } catch { return [] }
-  })
+  const loadSeq = useRef(0)
 
   useEffect(() => {
     let mounted = true
+    const seq = ++loadSeq.current
     async function load() {
       setLoading(true)
       setError('')
       try {
-        const [regRes, ticketRes, recRes, favRes, notifRes] = await Promise.allSettled([
-          registrationsApi.myRegistrations(),
-          ticketsApi.myTickets(),
-          eventsApi.list({ page_size: 4 }),
-          favoritesApi.list(),
-          notificationsApi.list(),
-        ])
+        const res = await dashboardApi.summary()
 
-        if (!mounted) return
-        if (regRes.status === 'fulfilled') {
-          const regs = normalizeList(regRes.value?.data)
-          setRegistrations(regs)
-          const ids = [...new Set(regs.map((r) => r.event_id).filter(Boolean))]
-          if (ids.length > 0) {
-            const results = await Promise.allSettled(ids.map((id) => eventsApi.detail(id)))
-            if (!mounted) return
-            const titles = {}
-            results.forEach((res, i) => {
-              if (res.status === 'fulfilled') {
-                const ev = res.value?.data?.event || res.value?.data
-                if (ev?.title) titles[ids[i]] = ev.title
-              }
-            })
-            setEventTitles(titles)
-          }
-        }
-        if (ticketRes.status === 'fulfilled') setTickets(normalizeList(ticketRes.value?.data))
-        if (recRes.status === 'fulfilled') setRecommended(normalizeList(recRes.value?.data).slice(0, 4))
-        if (favRes.status === 'fulfilled') setFavorites(normalizeList(favRes.value?.data))
-        if (notifRes.status === 'fulfilled') setNotifications(normalizeList(notifRes.value?.data))
+        if (!mounted || seq !== loadSeq.current) return
 
-        const failed = [regRes, ticketRes].filter((r) => r.status === 'rejected')
-        if (failed.length === 2) {
-          setError('Could not load your dashboard data right now. Please try again.')
-        } else if (failed.length === 1) {
-          setError('Some dashboard data could not be loaded. Showing available information.')
+        const data = res?.data || {}
+        const stats = data.stats || {}
+        setSummary(stats)
+
+        const regs = data.recent_registrations || []
+        setRegistrations(regs)
+        const titles = {}
+        for (const r of regs) {
+          const ev = r.event || {}
+          if (ev.id) titles[ev.id] = ev.title || ''
         }
+        setEventTitles((prev) => ({ ...prev, ...titles }))
+
+        setTickets(data.recent_tickets || [])
+        setRecommended((data.recommended_events || []).slice(0, 4))
+        setNotifications(data.notifications || [])
+      } catch {
+        setError('Could not load your dashboard data right now. Please try again.')
       } finally {
-        if (mounted) setLoading(false)
+        if (mounted && seq === loadSeq.current) setLoading(false)
       }
     }
     load()
     return () => { mounted = false }
   }, [refreshKey])
+
+  // Lazily load favorites only when the saved section is opened.
+  useEffect(() => {
+    if (section !== 'saved' || favoritesLoaded) return
+    let mounted = true
+    let seq = ++loadSeq.current
+    favoritesApi.list()
+      .then((res) => {
+        if (!mounted || seq !== loadSeq.current) return
+        setFavorites(res?.data || [])
+        setFavoritesLoaded(true)
+      })
+      .catch(() => {
+        if (mounted && seq === loadSeq.current) {
+          setSectionErrors((prev) => ({ ...prev, favorites: 'Saved events could not be loaded.' }))
+          setFavoritesLoaded(true)
+        }
+      })
+    return () => { mounted = false }
+  }, [section, favoritesLoaded])
+
+  // Lazy section loads: full lists are fetched only when their section
+  // opens (the summary endpoint supplies counts + recents for overview).
+  useEffect(() => {
+    if (section === 'registrations' || section === 'bookings' || section === 'payments') {
+      let mounted = true
+      registrationsApi.myRegistrations()
+        .then((res) => { if (mounted) setRegistrations(normalizeList(res?.data)) })
+        .catch(() => { if (mounted) setRegistrations([]) })
+      return () => { mounted = false }
+    }
+    if (section === 'tickets') {
+      let mounted = true
+      ticketsApi.myTickets()
+        .then((res) => { if (mounted) setTickets(normalizeList(res?.data)) })
+        .catch(() => { if (mounted) setTickets([]) })
+      return () => { mounted = false }
+    }
+    if (section === 'notifications') {
+      let mounted = true
+      notificationsApi.list()
+        .then((res) => { if (mounted) setNotifications(normalizeList(res?.data)) })
+        .catch(() => { if (mounted) setNotifications([]) })
+      return () => { mounted = false }
+    }
+    return undefined
+  }, [section, refreshKey])
 
   const [now] = useState(() => Date.now())
   const upcoming = useMemo(() => {
@@ -139,8 +179,8 @@ export default function AttendeeDashboard() {
     upcoming: upcoming.length,
     registrations: registrations.length,
     tickets: tickets.length,
-    saved: Array.isArray(savedIds) ? savedIds.length : 0,
-  }), [upcoming, registrations, tickets, savedIds])
+    saved: favorites.length,
+  }), [upcoming, registrations, tickets, favorites])
 
   const cancelBooking = async (registration) => {
     setCancelBusyId(registration.id)
@@ -230,17 +270,22 @@ export default function AttendeeDashboard() {
         ? 'Track your registrations, tickets, and upcoming events in one place.'
         : 'Manage your Eventify attendee experience.'}
       navItems={navItems}
-      actions={section !== 'overview' ? <Link to="/explore" className="db-btn db-btn-primary">Explore events</Link> : <Link to="/explore" className="db-btn db-btn-primary">Browse events</Link>}
+      actions={section !== 'explore' ? <Link to="/explore" className="db-btn db-btn-primary">Explore events</Link> : <Link to="/explore" className="db-btn db-btn-primary">Browse events</Link>}
     >
-      {error && <div className="db-notice warn">{error}</div>}
+      {error && (
+        <div className="db-notice warn" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>{error}</span>
+          <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => setRefreshKey((k) => k + 1)}>Retry</button>
+        </div>
+      )}
 
       {section === 'overview' && (
         <>
           <div className="db-stats-grid">
-            <StatCard icon={Calendar} label="Upcoming events" value={loading ? '—' : stats.upcoming} meta="Events you're registered for" tone="" />
-            <StatCard icon={CalendarCheck2} label="Registrations" value={loading ? '—' : stats.registrations} meta="Total registrations" tone="green" />
-            <StatCard icon={Ticket} label="My tickets" value={loading ? '—' : stats.tickets} meta="Tickets available" tone="amber" />
-            <StatCard icon={Heart} label="Saved events" value={loading ? '—' : stats.saved} meta="Saved on this device" tone="blue" />
+            <StatCard icon={Calendar} label="Upcoming events" value={loading ? '—' : summary?.upcoming_events ?? stats.upcoming} meta="Events you're registered for" tone="" />
+            <StatCard icon={CalendarCheck2} label="Registrations" value={loading ? '—' : summary?.registrations ?? stats.registrations} meta="Total registrations" tone="green" />
+            <StatCard icon={Ticket} label="My tickets" value={loading ? '—' : summary?.tickets ?? stats.tickets} meta="Tickets available" tone="amber" />
+            <StatCard icon={Heart} label="Saved events" value={loading ? '—' : summary?.saved_events ?? stats.saved} meta="Saved to your account" tone="blue" />
           </div>
 
           <div className="db-grid-2">
@@ -478,8 +523,13 @@ export default function AttendeeDashboard() {
             <div><h2 className="db-panel-title">Saved events</h2><p className="db-panel-subtitle">Events you saved with the heart icon.</p></div>
           </div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 120 }} /> : favorites.length === 0 ? (
-              <Empty icon={Heart} title="No saved events yet" text={savedIds.length > 0 ? `You have ${savedIds.length} saved event(s) on this device. Sign in on Explore to sync favorites to your account.` : "Tap the heart on any event card to save it here."} action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Browse events</Link>} />
+            {sectionErrors.favorites && <div className="db-notice warn" style={{ marginBottom: 16 }}>{sectionErrors.favorites}</div>}
+            {!favoritesLoaded && section === 'saved' ? (
+              <div style={{ display: 'grid', gap: 12 }}>
+                {[1,2,3].map(i => <div key={i} className="db-skeleton" style={{ height: 56 }} />)}
+              </div>
+            ) : favorites.length === 0 ? (
+              <Empty icon={Heart} title="No saved events yet" text="Tap the heart on any event to save it to your account." action={<Link to="/explore" className="db-btn db-btn-primary db-btn-sm">Browse events</Link>} />
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
