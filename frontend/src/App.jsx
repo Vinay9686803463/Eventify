@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react'
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { Link, Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import Navbar from './components/layout/Navbar'
 import Footer from './components/layout/Footer'
@@ -15,6 +15,7 @@ import ForgotPasswordPage from './pages/auth/ForgotPasswordPage'
 import ResetPasswordPage from './pages/auth/ResetPasswordPage'
 import VerifyEmailPage from './pages/auth/VerifyEmailPage'
 import NotFoundPage from './pages/public/NotFoundPage'
+import UnauthorizedPage from './pages/public/UnauthorizedPage'
 
 // Route-level code splitting: dashboards (incl. Recharts) load on demand.
 const AttendeeDashboard = lazy(() => import('./pages/attendee/DashboardPage'))
@@ -34,7 +35,7 @@ function ProtectedRoute({ children, roles }) {
   const { user, isLoading } = useAuth()
   if (isLoading) return <PageLoader />
   if (!user) return <Navigate to="/login" replace />
-  if (roles && !roles.includes(user.role)) return <Navigate to="/" replace />
+  if (roles && !roles.includes(user.role)) return <Navigate to="/unauthorized" replace />
   return children
 }
 
@@ -53,10 +54,32 @@ function Lazy({ children }) {
   return <Suspense fallback={<PageLoader />}>{children}</Suspense>
 }
 
+function SessionExpiredBanner() {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const onExpired = () => setVisible(true)
+    window.addEventListener('eventify:session-expired', onExpired)
+    return () => window.removeEventListener('eventify:session-expired', onExpired)
+  }, [])
+  if (!visible) return null
+  return (
+    <div role="alert" style={{ background: '#FFFBEB', borderBottom: '1px solid #FDE68A', color: '#92400E' }}>
+      <div className="container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, paddingTop: 10, paddingBottom: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 14 }}>Your session has expired. Please sign in again to continue.</span>
+        <span style={{ display: 'inline-flex', gap: 10, alignItems: 'center' }}>
+          <Link to="/login" onClick={() => setVisible(false)} style={{ fontWeight: 700, color: '#92400E', textDecoration: 'underline' }}>Sign in</Link>
+          <button type="button" onClick={() => setVisible(false)} aria-label="Dismiss session expired message" style={{ fontSize: 16, lineHeight: 1, padding: 4 }}>×</button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
 function SiteLayout({ children }) {
   return (
     <div className="app-shell">
       <Navbar />
+      <SessionExpiredBanner />
       <main className="main-content">{children}</main>
       <Footer />
     </div>
@@ -84,6 +107,7 @@ export default function App() {
         <Route path="/organizer" element={<ProtectedRoute roles={['organizer', 'admin']}><Lazy><OrganizerDashboard /></Lazy></ProtectedRoute>} />
         <Route path="/admin" element={<ProtectedRoute roles={['admin']}><Lazy><AdminDashboard /></Lazy></ProtectedRoute>} />
 
+        <Route path="/unauthorized" element={<SiteLayout><UnauthorizedPage /></SiteLayout>} />
         <Route path="*" element={<SiteLayout><NotFoundPage /></SiteLayout>} />
       </Routes>
     </ErrorBoundary>

@@ -66,11 +66,15 @@ api.interceptors.response.use(
       }
     }
     if (error?.response?.status === 401) {
+      const hadToken = (() => { try { return !!localStorage.getItem('token') } catch { return false } })();
       try {
         localStorage.removeItem('token');
         localStorage.removeItem('refresh_token');
       } catch {
         // ignore storage errors
+      }
+      if (hadToken && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('eventify:session-expired'));
       }
       // Do not hard-redirect from public pages; let UI/auth state handle it.
     }

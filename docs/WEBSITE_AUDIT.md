@@ -12,9 +12,21 @@ classified as:
 - **Blocked by external configuration** — needs a provider/credential/device
 - **Requires manual verification** — needs a human/device/browser session
 
-Baseline on entry: 86 backend tests passing, Alembic `d1e2f3a4b5c6 (head)`,
-26 published demo events, 10 categories, 1 confirmed Winter Light Festival
-booking, 2 deactivated demo organizer accounts.
+Baseline on entry (previous pass): 86 backend tests passing, Alembic
+`d1e2f3a4b5c6 (head)`, 26 published demo events, 10 categories, 1 confirmed
+Winter Light Festival booking, 2 deactivated demo organizer accounts.
+
+Continuation pass (this session, verified): backend **101 passed** (1 warning),
+frontend lint/build/oxlint pass, Playwright authenticated browser checks
+**72/72 passed** (includes previous 62 flow checks + 10 authenticated mobile
+dashboard viewport checks at 1920/1440/1024/768/390/360). Axe-core (Playwright
++ `@axe-core/playwright`) on rebuilt `dist-e2e` preview against isolated local
+stack: public pages (`/`, `/explore`, `/event/20`, `/login`, 404) and
+authenticated attendee profile/dashboard, organizer dashboard, admin dashboard
+reported **0 serious/critical violations** after the dashboard badge-contrast
+fix (`.db-badge.*` colors). Alembic on Neon advanced to
+`f1a2b3c4d5e6 (head)` after explicit user approval (additive
+`users.email_verified` / `email_verified_at`, no backfill/lockout).
 
 ## Inventory (audited counts)
 
@@ -53,12 +65,14 @@ booking, 2 deactivated demo organizer accounts.
 ### Authentication & account
 | Feature | Classification | Evidence |
 |---|---|---|
-| Register (attendee; organizer via role grant only — never public admin) | Implemented and tested | pytest auth suite |
-| Login/logout, invalid credentials, duplicate email, password rules, show/hide | Implemented and tested | pytest + browser smoke renders |
-| Session restore after refresh / JWT expiry | Implemented — silent refresh **added this audit** (401 → one refresh-token retry) | Code-reviewed; refresh endpoint covered by tests |
-| Account deactivation blocks login & tokens | Implemented and tested | `_resolve_user` is_active check; demo organizers deactivated + login verified 401 |
-| Protected-route redirects, role gates | Implemented and tested | Router guards + API 401/403 tests |
-| **Forgot/reset password** | **Missing and implemented (foundation)** | Single-use tokens bound to password-hash fingerprint (reuse invalid after reset), 15-min expiry, generic anti-enumeration responses, rate-limited. **Email delivery blocked by external configuration** (no mail provider configured; nothing is simulated or exposed) |
+| Register (attendee; organizer via role grant only — never public admin) | Implemented and tested | pytest auth suite (`test_auth.py`) |
+| Login/logout, invalid credentials, duplicate email, password rules, show/hide | Implemented and tested | pytest + browser smoke/flows |
+| Session restore after refresh / JWT expiry | Implemented and tested | 401 → one refresh-token retry in `frontend/src/api/client.js`; refresh replay/rotation tests in `test_auth.py`/`test_email_features.py`; session-expired banner in `App.jsx` |
+| Account deactivation blocks login & tokens | Implemented and tested | `_resolve_user` is_active check; demo organizers remain deactivated |
+| Protected-route redirects, role gates, unauthorized page | Implemented and tested | Router guards + `/unauthorized` page (`UnauthorizedPage.jsx`); API 401/403 tests |
+| Forgot/reset password | Implemented and tested (delivery provider-dependent) | Single-use tokens bound to password-hash fingerprint (reuse invalid after reset), 15-min expiry, generic anti-enumeration responses, rate-limited; reset email template/link + no token exposure. Real delivery **blocked by external configuration** (no provider configured in env; no-op logged safely) |
+| Email verification / resend / expired / single-use | Implemented and tested | `POST /auth/verify-email/request` (auth) + `/confirm`; anti-enumeration responses, expired/redeemed rejection, resend rotates active token, verify is optional for existing users (no lockout). Tests in `test_email_features.py` |
+| Welcome + verification on registration | Implemented and tested | `auth.register` sends welcome + verification email best-effort; failure does not break registration/token response. Test: `test_registration_sends_welcome_and_verification_email` |
 
 ### Booking, payment, tickets
 | Feature | Classification | Evidence |
@@ -102,12 +116,24 @@ tickets, attendance reports + CSV export, analytics charts, settings.
 Last-admin protection with row locking against concurrent demotions.
 All Implemented and tested.
 
-### Notifications (system)
-Triggers **added this audit**: booking confirmed (free and paid paths),
-booking cancelled (including demo-payment failure), event cancelled
-(all affected attendees). Fired only on genuine status transitions
-(idempotent replays do not duplicate). Users only see their own.
-External email/SMS: **blocked by external configuration** (not claimed).
+### Notifications + transactional email
+Triggers (in-app): booking confirmed (free and paid paths), booking cancelled
+(including demo-payment failure), event cancelled (all affected attendees).
+Fired only on genuine status transitions (idempotent replays do not duplicate).
+Users only see their own.
+
+Transactional email (this pass, env-configured SMTP; default `EMAIL_PROVIDER=none`):
+- Password reset email (forgot-password flow): implemented/tested; no-op when unconfigured.
+- Email verification + resend: implemented/tested.
+- Welcome email on registration: implemented/tested.
+- Booking confirmation email: implemented/tested.
+- Booking cancellation email: implemented/tested.
+- Event cancellation email to affected confirmed attendees: implemented/tested.
+- HTML + plain-text templates, branded purple/white, reply/contact footer.
+- Safety: delivery failure is caught/logged and **does not roll back** successful booking/registration/event cancellation; tokens/addresses/bodies not logged; reset/verify tokens never returned by API responses.
+
+Email delivery to real inboxes is **blocked by external configuration**
+(provider/domain credentials). No delivery was fabricated.
 
 ## Bugs found & fixed this audit
 
@@ -209,10 +235,11 @@ pixel-perfect verification at every width **requires manual verification**.
 
 ## Remaining limitations / manual checks
 
-1. Physical camera QR scanning on a real device (permissions, rear-camera focus).
-2. Password-reset **email delivery** — implement when an SMTP/SES provider is configured (tokens/endpoint/UI are ready; responses stay generic).
-3. Image **file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
-4. Multi-worker deployments need Redis-backed rate limiting (current limiter is per-process by design).
-5. Organizer **event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
-6. Full assistive-technology pass and per-width visual QA.
-7. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
+1. **Physical camera QR scanning** on a real device (permissions, rear-camera focus, scan quality). Scanner UI/flows (start/stop, front/rear switch, image upload, manual token/ID, invalid+duplicate handling, explicit confirm, cleanup on unmount) are implemented but not hardware-verified.
+2. **Real transactional email delivery** — blocked by external configuration. Set `EMAIL_PROVIDER=smtp` and real SMTP credentials/sender/domain in env (`backend/.env.example` documents required vars). Until then delivery is a safe no-op (logged, no tokens exposed, no booking rollback).
+3. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
+4. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
+5. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
+6. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
+7. **`backend/.env` contains real SMTP credentials** in this workspace (added by a concurrent session, not committed). Decide whether to keep/remove/rotate; never commit.
+8. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).

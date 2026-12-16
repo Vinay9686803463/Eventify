@@ -228,3 +228,40 @@ def test_event_cancellation_email_best_effort(
     resp = client.post(f"/api/v1/events/{event2.id}/cancel", headers=org_h)
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "cancelled"
+
+
+def test_welcome_and_event_cancelled_emails(client, db_session, register, captured):
+    register(email="welcomer@example.com")
+    subjects = [str(m["Subject"]) for m in captured]
+    assert any("Welcome to Eventify" in s for s in subjects)
+    assert any("Verify your Eventify email" in s for s in subjects)
+
+    org = _make_organizer(db_session)
+    event = _create_published_event(
+        db_session, org.id, capacity=10, is_free=True, base_price="0.00"
+    )
+    tt = _create_ticket_type(
+        db_session, event.id, name="Free", price="0.00", quantity=10
+    )
+    org_h = _auth_headers(client, "org@example.com")
+    buyer_h = _auth_headers(client, "welcomer@example.com")
+    resp = client.post(
+        f"/api/v1/events/{event.id}/register",
+        json={"ticket_type_id": tt.id, "quantity": 1},
+        headers=buyer_h,
+    )
+    assert resp.status_code == 201, resp.text
+
+    captured.clear()
+    resp = client.post(f"/api/v1/events/{event.id}/cancel", headers=org_h)
+    assert resp.status_code == 200, resp.text
+    assert any("Event cancelled" in str(m["Subject"]) for m in captured)
+
+
+def test_logout_requires_auth(client, register):
+    register(email="logoutuser@example.com")
+    headers = _auth_headers(client, "logoutuser@example.com")
+    resp = client.post("/api/v1/auth/logout", headers=headers)
+    assert resp.status_code == 200, resp.text
+    resp = client.post("/api/v1/auth/logout")
+    assert resp.status_code == 401, resp.text

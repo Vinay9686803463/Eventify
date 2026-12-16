@@ -1724,11 +1724,11 @@ table {
   display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px;
   font-size: 12px; font-weight: 600; white-space: nowrap;
 }
-.db-badge.purple { background: #F0EBFF; color: #6A3ED1; }
-.db-badge.green { background: #EAF8F0; color: #248A57; }
-.db-badge.amber { background: #FFF6DD; color: #B07A00; }
-.db-badge.red { background: #FDECEE; color: #D64556; }
-.db-badge.gray { background: #F2F4F8; color: #6B7280; }
+.db-badge.purple { background: #F0EBFF; color: #5B2FBF; }
+.db-badge.green { background: #EAF8F0; color: #166534; }
+.db-badge.amber { background: #FFF6DD; color: #8A5A00; }
+.db-badge.red { background: #FDECEE; color: #C03545; }
+.db-badge.gray { background: #F2F4F8; color: #5E6475; }
 
 /* list items */
 .db-list { display: flex; flex-direction: column; }

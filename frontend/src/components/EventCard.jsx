@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Calendar, MapPin, Heart, ArrowRight } from 'lucide-react'
-import { formatEventDate, formatEventTime, formatPrice, getEventImage, getEventLocation } from '../utils/eventUtils'
+import { formatEventDate, formatEventTime, formatPrice, getEventImage, getEventLocation, localImages } from '../utils/eventUtils'
 
 export default function EventCard({ event, onToggleFavorite, isFavorite = false }) {
   const title = event.title || 'Untitled event'
@@ -16,7 +16,12 @@ export default function EventCard({ event, onToggleFavorite, isFavorite = false 
     <article className="event-card">
       <div className="event-card-media">
         <Link to={`/event/${id}`} aria-label={`View ${title}`}>
-          <img src={image} alt={event.banner_alt || `${title} event cover`} loading="lazy" />
+          <img
+            src={image}
+            alt={event.banner_alt || `${title} event cover`}
+            loading="lazy"
+            onError={(e) => { if (!e.currentTarget.dataset.fallback) { e.currentTarget.dataset.fallback = '1'; e.currentTarget.src = localImages.hero } }}
+          />
         </Link>
         <div className="event-card-badge">
           <span className="badge badge-white">{category}</span>

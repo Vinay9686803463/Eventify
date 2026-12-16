@@ -68,6 +68,8 @@ export default function HomePage() {
   const [category, setCategory] = useState('')
   const [activeQuick, setActiveQuick] = useState('')
 
+  const [reloadKey, setReloadKey] = useState(0)
+
   useEffect(() => {
     let mounted = true
     const loadEvents = async () => {
@@ -111,7 +113,7 @@ export default function HomePage() {
     }
     loadEvents()
     return () => { mounted = false }
-  }, [user])
+  }, [user, reloadKey])
 
   const realEvents = events
   const displayEvents = events
@@ -330,7 +332,12 @@ export default function HomePage() {
               <h2 className="section-title">Featured Events</h2>
               <p className="section-subtitle">Discover popular events and experiences worth planning for.</p>
               {loadNotice && (
-                <p style={{ marginTop: 10, fontSize: 13, color: '#B45309', fontWeight: 500 }}>{loadNotice}</p>
+                <p style={{ marginTop: 10, fontSize: 13, color: '#B45309', fontWeight: 500 }}>
+                  {loadNotice}{' '}
+                  <button type="button" onClick={() => setReloadKey((k) => k + 1)} disabled={loading} style={{ color: 'var(--primary)', fontWeight: 700, textDecoration: 'underline' }}>
+                    {loading ? 'Retrying…' : 'Try again'}
+                  </button>
+                </p>
               )}
             </div>
             <Link to="/explore" className="btn btn-outline">See More Events <ArrowRight size={16} /></Link>
