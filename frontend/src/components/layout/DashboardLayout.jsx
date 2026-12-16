@@ -62,9 +62,9 @@ export default function DashboardLayout({
     }
   }, [location.search])
 
-  function closeMenu() {
+  function closeMenu({ restoreFocus = true } = {}) {
     setMobileOpen(false)
-    requestAnimationFrame(() => menuTrigger.current?.focus())
+    if (restoreFocus) requestAnimationFrame(() => menuTrigger.current?.focus())
   }
 
   const crumbs = useMemo(() => {

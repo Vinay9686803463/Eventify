@@ -263,16 +263,26 @@ fails.
 ## Accessibility notes
 
 Focus-visible rings defined; icon-only buttons carry `aria-label`s;
-forms use `<label>`s; star rating uses radio semantics; status alerts use
-`role="status"`; images have alt text. Remaining: full axe/assistive-tech
-pass is **requires manual verification** (no screen reader in-environment).
+forms use `<label>`s; star rating uses native radio semantics; status/alert
+regions use `role="status"`/`role="alert"` as appropriate; images have alt
+text. Step 4 (2026-12-17) added system dark-theme support, keyboard-operable
+account menus, Escape/focus-return handling for mobile navigation/drawers,
+keyboard-scrollable overflowing tables, route focus/scroll management, and
+fixed booking-confirmation/admin-analytics data display issues found during
+UI review. Automated axe-core (Playwright + `@axe-core/playwright`) reported
+**0 violations** across the Step 4 43-view matrix (258 scans, 360/768/1440,
+light+dark) plus 18 interaction-state scans and the existing 6-width
+authenticated responsive axe suite. Full assistive-technology/manual visual QA
+(screen reader, touch devices, real browser matrix) remains manual.
 
 ## Responsive results
 
 CSS breakpoints at 1920/1440/1024/768/390/360 are covered by the existing
 media queries (tables scroll horizontally, grids collapse, mobile nav).
-Browser smoke captured 1440px and 390px screenshots (see test output);
-pixel-perfect verification at every width **requires manual verification**.
+Step 4 verified 43 views at 360/768/1440 (light+dark) with no horizontal
+overflow/console page errors, plus layout-only checks at 320/901/1025/1201
+(light+dark), and authenticated portal checks at 360/390/768/1024/1440/1920.
+Pixel-perfect verification on real devices/browsers remains manual.
 
 ## Test results (this audit)
 
@@ -297,7 +307,7 @@ pixel-perfect verification at every width **requires manual verification**.
 1. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
 2. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
 3. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
-4. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
+4. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — automated keyboard/focus/axe checks passed in Step 4 (see `docs/UI_ACCESSIBILITY_AUDIT.md`), but this is not a substitute for real assistive-technology/device testing.
 5. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
 
 
@@ -406,3 +416,33 @@ Redis (documented).
   passed at 6/6 widths (360–1920 px), with zero axe violations on the tested
   views. The test now fails if the scanner cannot be opened. Ruff, ESLint,
   Oxlint and the isolated production build passed.
+
+## Step 4 — Final UI and accessibility testing (2026-12-17): PASS
+
+Scope: Customer/public, attendee, organizer, and admin pages on an isolated local production build (disposable PostgreSQL, no Neon changes). Physical QR and real SMTP tests were not repeated.
+
+| Check | Result |
+| --- | --- |
+| Frontend ESLint (`npm run lint`) | PASS |
+| Frontend Oxlint (`npm run lint:ox`) | PASS |
+| Frontend production build (`npm run build`) | PASS |
+| Backend targeted Ruff (`check` + `format --check`) | PASS |
+| Backend pytest (isolated DB, `EMAIL_PROVIDER=none`) | **129 passed**, 1 warning (existing Starlette/TestClient httpx deprecation) |
+| `ui-accessibility.mjs` matrix (43 views × 360/768/1440 × light/dark) | **258 views, 258 axe scans, 0 failures** |
+| `ui-accessibility.mjs --layout-only` (320/901/1025/1201 × light/dark) | **344 views, 0 failures** |
+| `ui-accessibility.mjs --interactions` (keyboard/focus/states/data, light+dark) | **28 axe scans, 0 failures** |
+| `responsive-axe.mjs` (attendee/organizer/admin, 6 widths) | **18/18 passed**, axe 0 serious/critical |
+| `authenticated.spec.mjs` (authenticated flows + QR image upload/manual verify/check-in) | **72/72 passed** |
+
+Fixes made during Step 4 (no intentional design overhaul):
+- System dark theme (`prefers-color-scheme: dark`) with preserved purple branding and dark-scheme form controls.
+- Mobile overflow/wrapping fixes (checkout quantity controls, footer/grid, dashboard/cards).
+- Dashboard deep-linkable sections (`?section=`) and route-change focus/scroll handling.
+- Keyboard accessibility: skip-link main-focus, mobile menu Escape/focus return, dashboard drawer dialog + inert background + Escape/focus restore, keyboard-operable account menus, visible focus rings, keyboard-scrollable overflowing tables.
+- Attendee data fixes: registration detail/ticket payloads now carry event title/date/location/venue summary; booking confirmation and ticket views no longer show missing event metadata/placeholders for confirmed bookings.
+- Admin analytics: demo payment revenue summary loads on Analytics (not only Payments) and chart axes/tooltip use theme-aware colors.
+- Organizer scanner: QR image upload retries dense ticket PNG decode with a resampled canvas; camera/manual verification unchanged.
+
+Evidence/artifacts are local temp files under `/tmp/opencode/eventify-ui-W2Ms7zLK/` (screenshots, fixtures, reports). No credentials/tokens are documented.
+
+Full details: `docs/UI_ACCESSIBILITY_AUDIT.md`.
