@@ -123,7 +123,7 @@ registrations, attendees, revenue analytics (Recharts), profile/settings —
 all implemented and ownership-enforced. **QR Scanner**: camera
 (start/stop, front/rear switch), image upload, manual token + ticket-ID
 entry, explicit check-in confirmation, duplicate-scan rejection —
-**laptop physical scan passed**. Phone rear-camera testing is pending. See
+**physical laptop and phone scans passed**. See
 [QR scanner testing](QR_SCANNER_TESTING.md).
 **Attendee CSV export added this audit** (owner/admin only). URL-based cover
 images retained (validated + preview); file upload storage **blocked by
@@ -294,12 +294,11 @@ pixel-perfect verification at every width **requires manual verification**.
 
 ## Remaining limitations / manual checks
 
-1. **Mobile QR scanning** — check camera switching, rear-camera focus, ticket verification and camera release on a physical phone. Stop at verification to preserve the unused ticket. The laptop admission and duplicate checks passed.
-2. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
-3. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
-4. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
-5. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
-6. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
+1. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
+2. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
+3. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
+4. **Full assistive-technology/manual visual QA** across real browsers/devices (keyboard-only walkthrough, screen reader, touch QA) — axe automated checks passed on covered pages.
+5. `bookings`/`payments`/`ticket_scans`/`event_images` tables remain planned-schema only (registration flow is the system of record — documented, intentional).
 
 
 ## Addendum — remaining essentials (follow-up audit)
@@ -316,7 +315,7 @@ Implemented after the main audit:
 Authenticated responsive + accessibility verification (isolated stack):
 - All three portals at 1920/1440/1024/768/390/360px: **no horizontal overflow** anywhere (`frontend/e2e/responsive-axe.mjs`).
 - axe-core on authenticated pages (attendee dashboard/profile, organizer dashboard + QR scanner, admin dashboard/users): **0 violations** after fixing green-badge contrast, star-rating ARIA, footer heading order, and explore filter heading level. Public pages also 0 violations. (Automated axe ≠ screen-reader testing.)
-- The user confirmed the physical laptop scan, rescan rejection and camera release. Automated QR decoding used a simulated stream and uploaded fixtures.
+- The user confirmed physical laptop and phone scans, rescan rejection and camera stop. Automated QR decoding used a simulated stream and uploaded fixtures.
 
 
 ## Addendum — performance & dashboard-loading fix
@@ -366,7 +365,7 @@ Remaining: Neon cold-start latency (~3–4s first query after idle) is
 inherent to the serverless tier; multi-worker rate limiting still wants
 Redis (documented).
 
-## QR camera scanner (Step 3) — 2026-12-17: PARTIAL
+## QR camera scanner (Step 3) — 2026-12-17: PASS
 
 - **Real webcam: start/stop PASS.** Chrome opened the Integrated Webcam HD
   on `/dev/video0` at 640 × 480. The 420 × 315 preview and 250 × 250 scan
@@ -379,9 +378,12 @@ Redis (documented).
   The isolated database recorded exactly one admission for lab ticket #2 at
   00:13:16 IST on 17 Dec. The camera indicator turned off and the webcam was
   free afterward.
-- **Mobile camera: pending.** Lab ticket #1 (`laptop-display.png`) is still
-  issued with zero admissions. Display it on the laptop for the
-  [phone camera test](QR_SCANNER_TESTING.md#physical-phone-as-the-scanner).
+- **Mobile physical scan: PASS.** The user confirmed the phone camera read
+  the second ticket from the laptop display, verification and admission
+  succeeded, the duplicate was rejected and the camera was stopped. The
+  isolated database recorded one QR admission for lab ticket #1 at 00:25:23
+  IST on 17 Dec. Across both hardware tests there were exactly two QR
+  admissions, one per ticket. See the [test record](QR_SCANNER_TESTING.md).
 - **Isolated tests:** PostgreSQL 18 with a private Unix socket, separate
   organizers/attendees and published events for hardware and automation,
   `EMAIL_PROVIDER=none`. No Neon writes or migration changes. A signed

@@ -1,11 +1,12 @@
 # QR Scanner Testing
 
-## Step 3 — 2026-12-17: PARTIAL
+## Step 3 — 2026-12-17: PASS
 
-**Laptop physical scan: PASS, confirmed by the user.** Chrome opened and
-released the Integrated Webcam HD. The user scanned a phone display and
-confirmed the complete admission and rescan sequence. The remaining check
-is using a physical phone as the scanner.
+The user confirmed both physical scans: the laptop read the phone display
+and the phone read the laptop display. Each ticket verified as valid, was
+explicitly checked in and was rejected on a second attempt. A read-only
+check of the isolated PostgreSQL database found **two tickets, two QR
+admissions, exactly one per ticket**. Both display PNGs are now used.
 
 | Check | Evidence |
 | --- | --- |
@@ -15,7 +16,7 @@ is using a physical phone as the scanner.
 | QR detection and admission from simulated video | **PASS** — Chrome decoded an isolated signed ticket from a video fixture. Capture stopped the stream. Verification and cancelling the prompt made no admission. Explicit confirmation succeeded (200); a second scan verified as used and another confirmed attempt returned 409. |
 | Laptop scanning a phone display | **PASS** — the webcam captured the QR token, verification returned valid and confirmed check-in returned **HTTP 200**. Isolated PostgreSQL recorded exactly one admission for ticket #2 at 00:13:16 IST on 17 Dec 2026. The camera indicator turned off and the webcam was free afterward. |
 | Laptop duplicate check-in | **PASS** — repeating check-in returned **HTTP 409 Conflict** with **Already checked in**. **Recent scans** displayed **Duplicate scan rejected**. |
-| Phone scanning a laptop display | **Pending** — verify the rear camera, touch controls, switching, focus and release on an actual phone. |
+| Phone scanning a laptop display | **PASS** — the user confirmed physical QR detection, valid verification, admission, duplicate rejection and camera stop. PostgreSQL recorded one QR admission for lab ticket #1 at 00:25:23 IST on 17 Dec 2026. |
 
 ## Architecture
 
@@ -41,10 +42,10 @@ Manual check-in by ticket ID is also available.
 
 ### Isolated physical test
 
-The local lab uses a disposable PostgreSQL 18 cluster on a private Unix
+The local lab used a disposable PostgreSQL 18 cluster on a private Unix
 socket with TCP listening disabled, `EMAIL_PROVIDER=none`, isolated signing
-keys and dedicated organizer/attendee pairs. The SPA and API share a single
-loopback origin. A separate organizer owns the automated test event.
+keys and dedicated organizer/attendee pairs. The SPA and API shared a single
+loopback origin. A separate organizer owned the automated test event.
 The normal publishing, free registration and ticket download endpoints issued
 the tickets. No shared database, production credentials or migrations are needed.
 
@@ -52,8 +53,8 @@ the tickets. No shared database, production credentials or migrations are needed
 
 1. Use the private organizer login supplied for the lab. Open **Organizer → QR
    Scanner → Camera Lab — Physical Scan**. The original lab's check-in window
-   is **16 Dec 2026 22:00 through 19 Dec 2026 03:00 IST**. After expiry, use
-   a new isolated event and booking. Never change the clock or widen the window.
+   was **16 Dec 2026 22:00 through 19 Dec 2026 03:00 IST**. For a new run,
+   use fresh isolated tickets within the event's permitted window.
 2. Transfer the first unused test PNG privately to the phone. Show it full-screen
    with the white margin intact. Choose **Start Camera**, allow camera access,
    center the whole code and vary the distance until it is sharp.
@@ -69,10 +70,11 @@ the tickets. No shared database, production credentials or migrations are needed
 
 ### Physical phone as the scanner
 
-Display **`laptop-display.png`** (unused lab ticket #1) on the laptop with
-the white margin visible. The laptop test already used `mobile-display.png`
-(ticket #2). On Android, connect the phone by USB, authorize debugging on
-the trusted laptop and run on the laptop:
+Display a separate unused QR on the laptop with the white margin visible.
+In the completed run the phone scanned `laptop-display.png` (ticket #1) and
+the laptop scanned `mobile-display.png` (ticket #2). For a fresh Android
+run, connect the phone by USB, authorize debugging on the trusted laptop
+and run this command if the isolated site is listening on port 15173:
 
 ```sh
 adb reverse --no-rebind tcp:15173 tcp:15173
@@ -84,8 +86,9 @@ adb reverse --no-rebind tcp:15173 tcp:15173
    between the front and rear cameras, then leave the rear camera active.
 3. Focus on the whole code. Expect **QR code detected**, a captured token
    and automatic camera stop. Tap **Verify ticket** and expect **Ticket is valid**.
-   Stop before confirming check-in to keep the ticket unused.
-4. Point away from the code. Tap **Start Camera → Stop Camera** and confirm
+4. Tap **Check in ticket → Yes, check in**. Scan the same code again and
+   confirm the duplicate is rejected. Verify only one admission was recorded.
+5. Point away from the code. Tap **Start Camera → Stop Camera** and confirm
    the preview disappears and the camera indicator turns off.
 
 Remove only the mapping created above with `adb reverse --remove tcp:15173`.
