@@ -107,7 +107,10 @@ export default function DashboardLayout({
               )
               if (item.onClick) {
                 return (
-                  <button key={item.key || item.label} type="button" className={className} onClick={item.onClick}>
+                  <button key={item.key || item.label} type="button" className={className} aria-label={item.label} onClick={(event) => {
+                    setMobileOpen(false)
+                    item.onClick(event)
+                  }}>
                     {content}
                   </button>
                 )

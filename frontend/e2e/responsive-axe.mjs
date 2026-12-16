@@ -1,22 +1,43 @@
 import { chromium } from 'playwright';
 import { AxeBuilder } from '@axe-core/playwright';
 import { execSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const BASE = process.env.E2E_BASE_URL || 'http://localhost:5174';
 const API = process.env.E2E_API_URL || 'http://127.0.0.1:8001/api/v1';
+const scannerOnly = process.argv.includes('--scanner');
+const launch = { executablePath: process.env.E2E_CHROMIUM_PATH };
+if (scannerOnly) {
+  if (![process.env.E2E_BASE_URL, process.env.E2E_API_URL].every(url => url && new URL(url).hostname === '127.0.0.1')
+      || !process.env.E2E_ORGANIZER_FILE) {
+    throw new Error('Scanner checks require loopback E2E_BASE_URL, E2E_API_URL and a private E2E_ORGANIZER_FILE');
+  }
+  launch.args = ['--use-fake-device-for-media-stream'];
+  launch.chromiumSandbox = true;
+}
 let browser;
-try { browser = await chromium.launch(); } catch {
+try { browser = await chromium.launch(launch); } catch {
   const exe = execSync("find ~/.cache/ms-playwright -name chrome -type f | head -1").toString().trim();
-  browser = await chromium.launch({ executablePath: exe });
+  browser = await chromium.launch({ ...launch, executablePath: exe });
 }
 async function login(email, pw) {
   const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: pw }) });
-  if (!r.ok) throw new Error(`login ${email} ${r.status}`);
+  if (!r.ok) throw new Error(`Test login failed: ${r.status}`);
   const d = await r.json();
   return d;
 }
+async function openSection(page, section) {
+  const menu = page.getByRole('button', { name: 'Open menu', exact: true });
+  await page.locator('.db-nav').waitFor();
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole('button', { name: section, exact: true }).click();
+  await page.locator('.db-overlay').waitFor({ state: 'hidden' });
+  await page.locator(section === 'QR Scanner' ? '#scan-event' : '.db-panel-title').first().waitFor();
+}
 // test accounts: attendee via register API, organizer seeded, admin promoted in prep step
-const tokens = {
+const tokens = scannerOnly ? {
+  organizer: await login(...readFileSync(process.env.E2E_ORGANIZER_FILE, 'utf8').trim().split(/\r?\n/)),
+} : {
   attendee: await login('resp.attendee@example.com', 'StrongPass123!').catch(async () => {
     await fetch(`${API}/auth/register`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ full_name: 'Responsive Attendee', email: 'resp.attendee@example.com', password: 'StrongPass123!' }) });
     return login('resp.attendee@example.com', 'StrongPass123!');
@@ -28,20 +49,39 @@ const pages = [
   ['attendee', tokens.attendee, '/attendee', null],
   ['organizer', tokens.organizer, '/organizer', 'QR Scanner'],
   ['admin', tokens.admin, '/admin', 'User Management'],
-];
+].filter(([, token]) => token);
 const widths = [1920, 1440, 1024, 768, 390, 360];
 const failures = [];
 for (const w of widths) {
   for (const [role, tok, url, section] of pages) {
     const ctx = await browser.newContext({ viewport: { width: w, height: 900 } });
     const page = await ctx.newPage();
+    page.on('pageerror', () => failures.push(`browser error: ${role} ${w}px`));
     await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
     await page.evaluate(([a, r]) => { localStorage.setItem('token', a); if (r) localStorage.setItem('refresh_token', r); }, [tok.access_token, tok.refresh_token]);
     await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(2200);
-    if (section) {
-      await page.getByRole('button', { name: new RegExp(section, 'i') }).first().click().catch(() => {});
-      await page.waitForTimeout(1200);
+    if (section) await openSection(page, section);
+    else await page.locator('.db-stats-grid').waitFor();
+    if (scannerOnly) {
+      await ctx.grantPermissions(['camera'], { origin: BASE });
+      await page.getByRole('button', { name: 'Start Camera' }).click();
+      // A live track alone is insufficient: a hidden reader produces a 0x0 video/canvas.
+      await page.waitForFunction(() => {
+        const video = document.querySelector('#qr-reader video');
+        const canvas = document.querySelector('#qr-reader canvas');
+        return video?.clientWidth > 0 && video.clientHeight > 0 && canvas?.width > 0 && canvas.height > 0;
+      }, null, { timeout: 8000 });
+      const track = await page.locator('#qr-reader video').evaluateHandle(v => v.srcObject.getVideoTracks()[0]);
+      const result = await new AxeBuilder({ page }).analyze();
+      console.log(`axe streaming ${w}px: ${result.violations.length} violations`);
+      for (const v of result.violations) failures.push(`${w}px: ${v.id}`);
+      const clipped = await page.locator('#qr-reader').evaluate(reader =>
+        reader.scrollWidth > reader.clientWidth + 1 ||
+        reader.closest('.db-panel-body').scrollWidth > reader.closest('.db-panel-body').clientWidth + 1);
+      if (clipped) failures.push(`clipped camera: ${w}px`);
+      await page.getByRole('button', { name: 'Stop Camera' }).click();
+      await page.waitForFunction(t => t.readyState === 'ended' && !document.querySelector('#qr-reader video'), track);
+      await track.dispose();
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     const label = `${role} ${w}px${section ? ' /' + section : ''}`;
@@ -57,11 +97,8 @@ for (const [role, tok, url, section] of pages) {
   await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
   await page.evaluate(([a, r]) => { localStorage.setItem('token', a); if (r) localStorage.setItem('refresh_token', r); }, [tok.access_token, tok.refresh_token]);
   await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(2500);
-  if (section) {
-    await page.getByRole('button', { name: new RegExp(section, 'i') }).first().click().catch(() => {});
-    await page.waitForTimeout(1500);
-  }
+  if (section) await openSection(page, section);
+  else await page.locator('.db-stats-grid').waitFor();
   const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
   console.log(`axe ${role}${section ? '/' + section : ''}: violations=${results.violations.length} serious/critical=${serious.length} ${serious.map((v) => v.id).join(',')}`);

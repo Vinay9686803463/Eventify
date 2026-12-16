@@ -1,5 +1,22 @@
 # QR Scanner Testing
 
+## Step 3 — 2026-12-17: PARTIAL
+
+**Laptop physical scan: PASS, confirmed by the user.** Chrome opened and
+released the Integrated Webcam HD. The user scanned a phone display and
+confirmed the complete admission and rescan sequence. The remaining check
+is using a physical phone as the scanner.
+
+| Check | Evidence |
+| --- | --- |
+| Laptop device | **PASS** — V4L2 opened `/dev/video0` with video capture and streaming support. `/dev/video1` is the metadata node. |
+| Real camera start and stop | **PASS** — sandboxed Chrome, camera permission scoped to the isolated loopback origin. The integrated device produced live 640 × 480 video, a 420 × 315 preview and a 250 × 250 scan area. **Stop Camera** ended the track, removed the video and released the device. No webcam footage was saved. |
+| Signed ticket PNGs | **PASS** — before the hardware test, both display PNGs decoded through the image upload control and verified as valid and unused on a confirmed booking. Verification did not admit anyone. |
+| QR detection and admission from simulated video | **PASS** — Chrome decoded an isolated signed ticket from a video fixture. Capture stopped the stream. Verification and cancelling the prompt made no admission. Explicit confirmation succeeded (200); a second scan verified as used and another confirmed attempt returned 409. |
+| Laptop scanning a phone display | **PASS** — the webcam captured the QR token, verification returned valid and confirmed check-in returned **HTTP 200**. Isolated PostgreSQL recorded exactly one admission for ticket #2 at 00:13:16 IST on 17 Dec 2026. The camera indicator turned off and the webcam was free afterward. |
+| Laptop duplicate check-in | **PASS** — repeating check-in returned **HTTP 409 Conflict** with **Already checked in**. **Recent scans** displayed **Duplicate scan rejected**. |
+| Phone scanning a laptop display | **Pending** — verify the rear camera, touch controls, switching, focus and release on an actual phone. |
+
 ## Architecture
 
 The QR scanner lives in `QrScannerPanel` inside `frontend/src/pages/organizer/OrganizerDashboardPage.jsx`.
@@ -12,15 +29,70 @@ Flow:
 3. `html5-qrcode` decodes a QR token.
 4. The token is placed in the QR token field.
 5. Organizer clicks **Verify ticket**. The backend checks the HMAC signature and event ownership.
-6. Organizer clicks **Check in ticket** and confirms. The backend locks the ticket row and writes an attendance audit row.
+6. Organizer clicks **Check in ticket**, then **Yes, check in**. The backend enforces the event and time window, locks the ticket and records attendance.
 
 Manual check-in by ticket ID is also available.
 
 ## Camera setup
 
-- Camera access needs a secure context: HTTPS in production, `http://localhost` in development.
+- Camera access needs a secure context: trusted HTTPS or loopback (`http://localhost` or `http://127.0.0.1`).
 - Browser and OS camera permissions must be granted.
 - Only one application should use the camera at a time.
+
+### Isolated physical test
+
+The local lab uses a disposable PostgreSQL 18 cluster on a private Unix
+socket with TCP listening disabled, `EMAIL_PROVIDER=none`, isolated signing
+keys and dedicated organizer/attendee pairs. The SPA and API share a single
+loopback origin. A separate organizer owns the automated test event.
+The normal publishing, free registration and ticket download endpoints issued
+the tickets. No shared database, production credentials or migrations are needed.
+
+### Laptop camera procedure (completed)
+
+1. Use the private organizer login supplied for the lab. Open **Organizer → QR
+   Scanner → Camera Lab — Physical Scan**. The original lab's check-in window
+   is **16 Dec 2026 22:00 through 19 Dec 2026 03:00 IST**. After expiry, use
+   a new isolated event and booking. Never change the clock or widen the window.
+2. Transfer the first unused test PNG privately to the phone. Show it full-screen
+   with the white margin intact. Choose **Start Camera**, allow camera access,
+   center the whole code and vary the distance until it is sharp.
+3. Expect **QR code detected**, automatic camera stop and a captured token.
+   Select **Verify ticket** and expect **Ticket is valid**. Do not paste a
+   token or upload a file as evidence of an optical scan.
+4. Select **Check in ticket → Yes, check in**. Expect **Check-in successful**.
+   Start again and scan the **same** code. Verification should say **Ticket
+   already used**. Confirm a second attempt on this test ticket to verify
+   **Already checked in** (HTTP 409). Only one attendance row should exist.
+5. Move the QR out of frame. Start again, then press **Stop Camera**. Check
+   that the preview disappears and the camera indicator turns off.
+
+### Physical phone as the scanner
+
+Display **`laptop-display.png`** (unused lab ticket #1) on the laptop with
+the white margin visible. The laptop test already used `mobile-display.png`
+(ticket #2). On Android, connect the phone by USB, authorize debugging on
+the trusted laptop and run on the laptop:
+
+```sh
+adb reverse --no-rebind tcp:15173 tcp:15173
+```
+
+1. In Chrome on the phone, open `http://127.0.0.1:15173/organizer`. Sign in
+   with the lab organizer and choose **Open menu → QR Scanner → Camera Lab — Physical Scan**.
+2. Keep the code out of view. Tap **Start Camera**, allow access, switch
+   between the front and rear cameras, then leave the rear camera active.
+3. Focus on the whole code. Expect **QR code detected**, a captured token
+   and automatic camera stop. Tap **Verify ticket** and expect **Ticket is valid**.
+   Stop before confirming check-in to keep the ticket unused.
+4. Point away from the code. Tap **Start Camera → Stop Camera** and confirm
+   the preview disappears and the camera indicator turns off.
+
+Remove only the mapping created above with `adb reverse --remove tcp:15173`.
+For iOS/Safari, use a trusted HTTPS origin routing both the UI and `/api/v1` to
+the isolated lab, or an authenticated local port forward on the phone. An
+HTTP LAN IP is not a secure camera context. Keep certificate and browser
+security checks enabled.
 
 ## Permissions and errors
 
@@ -62,11 +134,13 @@ A retry is available by pressing **Start Camera** again. QR image upload and man
 
 ## Duplicate scan prevention
 
-- A captured QR code sets a guard flag.
-- One detection creates at most one token capture.
-- Check-in requires explicit confirmation.
+- Only callbacks from the active scanner are accepted. Capture invalidates
+  that scanner before stopping it, so late frames cannot replace the token.
+- **Check in ticket** opens the prompt and cannot submit it. Only **Yes, check
+  in** submits a QR check-in. Changing the event or token clears the prompt.
 - The check-in button is disabled while a request runs.
-- The backend rejects duplicate check-ins with HTTP 409.
+- The backend rejects duplicates with HTTP 409 and `code=already_checked_in`.
+  Other 409s, including a closed window, are not displayed as prior admissions.
 - Network retries do not replay check-in mutations.
 
 ## Check-in window
@@ -82,29 +156,29 @@ The window is not disabled for testing.
 - Use HTTPS for non-localhost origins.
 - Fall back to QR image upload or manual token entry.
 
-## Automated test results
+## Focused regression results
 
-- Backend: `python -m pytest` -> 110 passed.
-- Backend lint: `ruff check` and `ruff format --check` passed.
-- Frontend lint: `npm run lint` and `npm run lint:ox` passed.
-- Frontend build: `npm run build` passed.
-- Browser smoke: passed with no console errors.
-- Simulated camera test: `getUserMedia` succeeded in Chromium with a fake device.
+- **9 backend tests passed** (5 QR/check-in tests and 4 related ticket,
+  access and payment tests). One existing Starlette `TestClient` deprecation
+  warning. The tests cover noncanonical signatures, wrong events, cancellation,
+  early admission, duplicates and attendance. Two simultaneous requests for a
+  separate PostgreSQL ticket returned one 200 and one 409 with one audit row.
+- **Playwright** passed simulated video, image upload, manual ID, invalid token
+  and invalid file checks. Permission denial/retry, switching, navigation with
+  permission pending, page hide and leaving the scanner released tracks.
+  The window-conflict UI message used a stubbed 409; the backend rejection
+  was tested independently.
+- **6/6 scanner widths** (1920, 1440, 1024, 768, 390, 360 px): working menu,
+  measurable preview and scan canvas, no clipping or page overflow, and
+  successful stop. **Zero axe violations** on all six streaming views and
+  the idle, permission error, verification/confirmation and history views.
+- Ruff lint/format for changed Python files, ESLint, Oxlint and the isolated
+  Vite production build passed.
 
-## Simulated camera test results
-
-- Camera initialization succeeded with a fake video device.
-- This is not physical hardware verification.
-
-## Physical camera test results
-
-- Hardware present: Integrated Webcam HD (`/dev/video0`, `/dev/video1`).
-- Physical scan verification was not completed. It requires a second device showing a test QR ticket and user participation.
-- No physical camera result is claimed.
-
-## Remaining hardware-specific limitations
-
-- Physical camera behavior on real devices, including focus, lighting, and camera switching, still needs manual verification.
-- Mobile rear-camera preference and touch targets need verification on real phones.
-EOF
-echo done
+To repeat only responsive scanner checks, set `E2E_BASE_URL` and `E2E_API_URL`
+to the isolated `127.0.0.1` origins (include `/api/v1` in the API URL).
+Set `E2E_ORGANIZER_FILE` to a private file outside the repository containing
+the test organizer email and password on separate lines. The organizer needs
+an event. Optionally set `E2E_CHROMIUM_PATH`. From `frontend/`, run
+`node e2e/responsive-axe.mjs --scanner`. This mode uses a simulated camera
+and performs no registrations or admissions.

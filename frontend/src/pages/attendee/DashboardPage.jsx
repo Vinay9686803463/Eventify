@@ -376,6 +376,7 @@ export default function AttendeeDashboard() {
                           <td>{formatEventDate(ev.start_date || ev.start_time || ev.date)}</td>
                           <td className="db-table-muted">{getEventLocation(ev)}</td>
                           <td><span className="db-badge green">{ev.status || 'published'}</span></td>
+                          <td><Link to={`/event/${ev.id}`} className="db-btn db-btn-outline db-btn-sm">View</Link></td>
                         </tr>
                       ))}
                     </tbody>
@@ -494,7 +495,7 @@ export default function AttendeeDashboard() {
             ) : (
               <div className="db-table-wrap">
                 <table className="db-table">
-                  <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>Amount</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Event</th><th>Booking ref</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
                     {registrations.filter((r) => Number(r.total_amount) > 0).map((r) => (
                       <tr key={r.id}>

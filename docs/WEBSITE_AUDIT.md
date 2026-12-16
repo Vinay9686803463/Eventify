@@ -123,8 +123,8 @@ registrations, attendees, revenue analytics (Recharts), profile/settings —
 all implemented and ownership-enforced. **QR Scanner**: camera
 (start/stop, front/rear switch), image upload, manual token + ticket-ID
 entry, explicit check-in confirmation, duplicate-scan rejection —
-**implemented; physical camera Requires manual verification** (no camera in
-test environment; decode/upload/manual paths exercised via API fixtures).
+**laptop physical scan passed**. Phone rear-camera testing is pending. See
+[QR scanner testing](QR_SCANNER_TESTING.md).
 **Attendee CSV export added this audit** (owner/admin only). URL-based cover
 images retained (validated + preview); file upload storage **blocked by
 external configuration** (no persistent object storage configured — uploads
@@ -294,7 +294,7 @@ pixel-perfect verification at every width **requires manual verification**.
 
 ## Remaining limitations / manual checks
 
-1. **Physical camera QR scanning** on a real device (permissions, rear-camera focus, scan quality). Scanner UI/flows (start/stop, front/rear switch, image upload, manual token/ID, invalid+duplicate handling, explicit confirm, cleanup on unmount) are implemented but not hardware-verified.
+1. **Mobile QR scanning** — check camera switching, rear-camera focus, ticket verification and camera release on a physical phone. Stop at verification to preserve the unused ticket. The laptop admission and duplicate checks passed.
 2. **Image file uploads** — needs persistent object storage (S3/R2) configuration; URL images work today.
 3. **Multi-worker deployments** need Redis-backed rate limiting (current limiter is per-process by design).
 4. **Organizer event-change notifications** beyond cancellation (date/venue edits) — optional enhancement.
@@ -316,7 +316,7 @@ Implemented after the main audit:
 Authenticated responsive + accessibility verification (isolated stack):
 - All three portals at 1920/1440/1024/768/390/360px: **no horizontal overflow** anywhere (`frontend/e2e/responsive-axe.mjs`).
 - axe-core on authenticated pages (attendee dashboard/profile, organizer dashboard + QR scanner, admin dashboard/users): **0 violations** after fixing green-badge contrast, star-rating ARIA, footer heading order, and explore filter heading level. Public pages also 0 violations. (Automated axe ≠ screen-reader testing.)
-- Physical camera scanning remains **unverified** (no hardware); upload/manual/confirm paths are browser-tested.
+- The user confirmed the physical laptop scan, rescan rejection and camera release. Automated QR decoding used a simulated stream and uploaded fixtures.
 
 
 ## Addendum — performance & dashboard-loading fix
@@ -366,11 +366,41 @@ Remaining: Neon cold-start latency (~3–4s first query after idle) is
 inherent to the serverless tier; multi-worker rate limiting still wants
 Redis (documented).
 
-## QR camera scanner (Step 3)
+## QR camera scanner (Step 3) — 2026-12-17: PARTIAL
 
-- Source-level review of `QrScannerPanel` in `frontend/src/pages/organizer/OrganizerDashboardPage.jsx`.
-- Camera lifecycle hardened: secure-context check, stale-instance cleanup on failed start, stop/clear on unmount, no duplicate scanner instances on repeated Start, explicit handling for permission denied, camera not found, camera in use, invalid constraints, insecure context, and interrupted startup.
-- QR image upload now validates MIME type and 5 MB size before decoding and avoids two `html5-qrcode` instances sharing `#qr-reader`.
-- Duplicate frame protection remains via `scanHandledRef`; one detection triggers one token capture; check-in stays explicitly confirmed and disabled while processing.
-- Backend QR signature decoding now rejects non-canonical base64 (padding-bit tampering) and signature malleability (`backend/app/services/qr_service.py`).
-- Physical camera hardware is present (Integrated Webcam HD), but physical scan verification requires a second device and user participation; results are not claimed as completed.
+- **Real webcam: start/stop PASS.** Chrome opened the Integrated Webcam HD
+  on `/dev/video0` at 640 × 480. The 420 × 315 preview and 250 × 250 scan
+  area rendered. Stop ended the track, removed the video and released the
+  device. `/dev/video1` is metadata only.
+- **Laptop physical scan: PASS.** The user confirmed the webcam captured the
+  QR token from the phone display. Verification returned valid and explicit
+  check-in returned **HTTP 200**. Repeating check-in returned **HTTP 409 Conflict**
+  with **Already checked in**. **Recent scans** displayed **Duplicate scan rejected**.
+  The isolated database recorded exactly one admission for lab ticket #2 at
+  00:13:16 IST on 17 Dec. The camera indicator turned off and the webcam was
+  free afterward.
+- **Mobile camera: pending.** Lab ticket #1 (`laptop-display.png`) is still
+  issued with zero admissions. Display it on the laptop for the
+  [phone camera test](QR_SCANNER_TESTING.md#physical-phone-as-the-scanner).
+- **Isolated tests:** PostgreSQL 18 with a private Unix socket, separate
+  organizers/attendees and published events for hardware and automation,
+  `EMAIL_PROVIDER=none`. No Neon writes or migration changes. A signed
+  video fixture triggered capture and automatic stop. Verification was
+  read-only. Explicit admission returned 200; rescan reported used and
+  another admission returned 409. A concurrent check-in test produced
+  one admission and one duplicate rejection for a single ticket.
+- **Bugs fixed:** a hidden reader produced a 0 × 0 video/canvas despite a
+  live stream. The scanner now measures the visible reader, sizes the crop
+  to the device and releases late permission results after navigation.
+  Mobile navigation no longer sits behind the overlay. Upload works from
+  the keyboard and identifies its source correctly. Scan-history contrast
+  was corrected. Only **Yes, check in** submits a QR admission. Only an
+  actual duplicate is labeled as such, and manual admission now rejects
+  cancelled events just like QR admission.
+- **Fresh checks:** 9 targeted backend tests passed (one upstream warning),
+  including noncanonical HMAC encoding, cancelled events and time windows.
+  Playwright exercised permissions, camera switching and cleanup, invalid
+  files/tokens, confirmation and manual fallback. Scanner layout and streaming
+  passed at 6/6 widths (360–1920 px), with zero axe violations on the tested
+  views. The test now fails if the scanner cannot be opened. Ruff, ESLint,
+  Oxlint and the isolated production build passed.

@@ -47,7 +47,9 @@ def _assert_can_manage_event(event: Event, actor: User) -> None:
     raise AppError("Insufficient permissions", status_code=403, code="forbidden")
 
 
-def _checkin_window(event: Event, now: datetime) -> None:
+def _ensure_checkin_open(event: Event, now: datetime) -> None:
+    if event.status == "cancelled":
+        raise AppError("Event is cancelled", status_code=409, code="conflict")
     start = _ensure_aware(event.start_time)
     end = _ensure_aware(event.end_time)
     if start is None or end is None:
@@ -60,6 +62,12 @@ def _checkin_window(event: Event, now: datetime) -> None:
             status_code=409,
             code="conflict",
         )
+
+
+def _already_checked_in() -> AppError:
+    return AppError(
+        "Ticket already checked in", status_code=409, code="already_checked_in"
+    )
 
 
 def _get_ticket_for_qr(db: Session, ticket_id: int) -> Ticket:
@@ -181,7 +189,7 @@ def check_in_ticket(
         )
 
     now = _utcnow()
-    _checkin_window(event, now)
+    _ensure_checkin_open(event, now)
 
     # lock ticket row for atomic check-in
     ticket = db.scalar(
@@ -197,8 +205,6 @@ def check_in_ticket(
         raise AppError(
             "QR code does not match ticket record", status_code=409, code="conflict"
         )
-    if event.status == "cancelled":
-        raise AppError("Event is cancelled", status_code=409, code="conflict")
     if reg.status != RegistrationStatus.CONFIRMED.value:
         raise AppError(
             "Registration is not confirmed", status_code=409, code="conflict"
@@ -206,7 +212,7 @@ def check_in_ticket(
     if ticket.status == TicketStatus.VOID.value:
         raise AppError("Ticket has been cancelled", status_code=409, code="conflict")
     if ticket.status == TicketStatus.CHECKED_IN.value:
-        raise AppError("Ticket already checked in", status_code=409, code="conflict")
+        raise _already_checked_in()
 
     ticket.status = TicketStatus.CHECKED_IN.value
     ticket.checked_in_at = now
@@ -224,9 +230,7 @@ def check_in_ticket(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise AppError(
-            "Ticket already checked in", status_code=409, code="conflict"
-        ) from exc
+        raise _already_checked_in() from exc
     db.refresh(ticket)
     db.refresh(audit)
     return {
@@ -243,6 +247,8 @@ def check_in_ticket(
 def manual_check_in(db: Session, *, event_id: int, ticket_id: int, actor: User) -> dict:
     event = _event_or_404(db, event_id)
     _assert_can_manage_event(event, actor)
+    now = _utcnow()
+    _ensure_checkin_open(event, now)
     # build a direct check-in without QR token
     ticket = db.scalar(
         select(Ticket)
@@ -264,9 +270,7 @@ def manual_check_in(db: Session, *, event_id: int, ticket_id: int, actor: User) 
     if ticket.status == TicketStatus.VOID.value:
         raise AppError("Ticket has been cancelled", status_code=409, code="conflict")
     if ticket.status == TicketStatus.CHECKED_IN.value:
-        raise AppError("Ticket already checked in", status_code=409, code="conflict")
-    now = _utcnow()
-    _checkin_window(event, now)
+        raise _already_checked_in()
     ticket.status = TicketStatus.CHECKED_IN.value
     ticket.checked_in_at = now
     audit = TicketCheckIn(
@@ -283,9 +287,7 @@ def manual_check_in(db: Session, *, event_id: int, ticket_id: int, actor: User) 
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise AppError(
-            "Ticket already checked in", status_code=409, code="conflict"
-        ) from exc
+        raise _already_checked_in() from exc
     return {
         "message": "Manual check-in successful",
         "ticket_id": ticket.id,

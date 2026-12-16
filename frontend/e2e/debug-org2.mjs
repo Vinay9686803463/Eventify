@@ -1,0 +1,17 @@
+import { chromium } from 'playwright';
+import { execSync } from 'node:child_process';
+const BASE='http://127.0.0.1:5178';
+const API='http://127.0.0.1:8001/api/v1';
+const r=await fetch(`${API}/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'demo.organizer@example.com',password:'DemoOrganizer123!'})});
+const d=await r.json();
+const browser=await chromium.launch({executablePath:execSync("find ~/.cache/ms-playwright -name chrome -type f | head -1").toString().trim()});
+const ctx=await browser.newContext({viewport:{width:1920,height:900}});
+const page=await ctx.newPage();
+page.on('console',m=>{ if(m.type()==='error') console.log('console error',m.text());});
+await page.goto(`${BASE}/organizer`,{waitUntil:'domcontentloaded'});
+await page.evaluate(([a,r])=>{localStorage.setItem('token',a);if(r)localStorage.setItem('refresh_token',r);},[d.access_token,d.refresh_token]);
+await page.goto(`${BASE}/organizer`,{waitUntil:'domcontentloaded'});
+await page.waitForTimeout(3000);
+console.log('URL',page.url());
+console.log('db-nav visible?', await page.locator('.db-nav').isVisible().catch(e=>e.message));
+await browser.close();

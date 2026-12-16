@@ -78,69 +78,100 @@ function QrScannerPanel({ events }) {
   const [facingMode, setFacingMode] = useState('environment')
   const [detected, setDetected] = useState(false)
   const [confirmingCheckIn, setConfirmingCheckIn] = useState(false)
+  const readerRef = useRef(null)
+  const uploadRef = useRef(null)
   const scannerRef = useRef(null)
-  const scanHandledRef = useRef(false)
   const effectiveEventId = eventId || (events.length > 0 ? String(events[0].id) : '')
+  const scanBusy = cameraBusy || cameraOn || !!busy
 
   const pushHistory = (entry) => setHistory((h) => [entry, ...h].slice(0, 8))
 
+  const resetScan = () => {
+    setToken('')
+    setDetected(false)
+    setConfirmingCheckIn(false)
+    setResult(null)
+    setCameraError('')
+  }
+
   const stopCamera = useCallback(async () => {
     const scanner = scannerRef.current
+    // Invalidate pending decode callbacks before awaiting the device.
     scannerRef.current = null
-    scanHandledRef.current = false
     setCameraOn(false)
-    setCameraBusy(false)
     if (scanner) {
+      setCameraBusy(true)
       try { await scanner.stop() } catch { /* already stopped */ }
-      try { scanner.clear() } catch { /* nothing to clear */ }
+      if (readerRef.current) {
+        try { scanner.clear() } catch { /* nothing to clear */ }
+      }
     }
+    setCameraBusy(false)
   }, [])
 
-  // Stop camera streams when leaving the scanner panel / page.
-  useEffect(() => () => { void stopCamera() }, [stopCamera])
+  useEffect(() => {
+    window.addEventListener('pagehide', stopCamera)
+    return () => {
+      window.removeEventListener('pagehide', stopCamera)
+      void stopCamera()
+    }
+  }, [stopCamera])
 
-  const handleDecoded = useCallback((decodedText) => {
-    if (scanHandledRef.current) return
-    scanHandledRef.current = true
+  const handleDecoded = (decodedText, source) => {
     setToken(decodedText.trim())
     setDetected(true)
     setConfirmingCheckIn(false)
     setResult({
       tone: 'warn',
       title: 'QR code detected',
-      message: 'Token captured from camera. Verify it, or press Check in ticket and confirm to admit this attendee.',
+      message: `Token captured from ${source}. Verify the ticket before confirming check-in.`,
     })
-    void stopCamera()
-  }, [stopCamera])
+  }
 
   const startCamera = async (mode = facingMode) => {
-    if (cameraBusy) return
-    setCameraError('')
+    if (cameraBusy || busy || scannerRef.current) return
+    resetScan()
     setCameraBusy(true)
-    setDetected(false)
     if (!window.isSecureContext) {
       setCameraError('Camera requires a secure (HTTPS) context. Use localhost in development or HTTPS in production.')
       setCameraBusy(false)
       return
     }
-    // Clean up any stale instance left by a failed previous attempt.
-    if (scannerRef.current && !cameraOn) {
-      try { await scannerRef.current.stop() } catch { /* ignore */ }
-      try { scannerRef.current.clear() } catch { /* ignore */ }
-      scannerRef.current = null
-    }
     try {
       const { Html5Qrcode } = await import('html5-qrcode')
-      if (!scannerRef.current) {
-        scannerRef.current = new Html5Qrcode('qr-reader')
-      }
-      await scannerRef.current.start(
+      const reader = readerRef.current
+      if (!reader) return
+      const scanner = new Html5Qrcode(reader.id)
+      scannerRef.current = scanner
+      await scanner.start(
         { facingMode: mode },
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        (decodedText) => handleDecoded(decodedText),
+        {
+          fps: 10,
+          qrbox: (width, height) => {
+            const size = Math.floor(Math.min(250, width * 0.9, height * 0.9))
+            return { width: size, height: size }
+          },
+        },
+        (decodedText) => {
+          if (scannerRef.current !== scanner) return
+          handleDecoded(decodedText, 'the camera')
+          void stopCamera()
+        },
         () => { /* per-frame decode failures are expected; keep scanning */ }
       )
-      scanHandledRef.current = false
+      // Permission can be granted after the user has left the panel.
+      if (scannerRef.current !== scanner) {
+        if (!reader.isConnected) {
+          // Let play() settle without removing its video or letting the library
+          // initialize a scan loop on a detached, zero-width element.
+          const video = reader.querySelector('video')
+          video?.addEventListener('playing', event => event.stopImmediatePropagation(), { capture: true, once: true })
+          video?.srcObject?.getTracks().forEach(track => track.stop())
+        } else {
+          try { await scanner.stop() } catch { /* already stopped */ }
+        }
+        return
+      }
       setCameraOn(true)
     } catch (err) {
       const name = err?.name || ''
@@ -160,12 +191,7 @@ function QrScannerPanel({ events }) {
         message = 'Camera startup was interrupted. Please try again.'
       }
       setCameraError(message)
-      setCameraOn(false)
-      // Clean up failed instance so the next Start click recreates it.
-      if (scannerRef.current) {
-        try { scannerRef.current.clear() } catch { /* ignore */ }
-        scannerRef.current = null
-      }
+      await stopCamera()
     } finally {
       setCameraBusy(false)
     }
@@ -184,8 +210,8 @@ function QrScannerPanel({ events }) {
   const handleImageUpload = async (e) => {
     const file = e.target.files?.[0]
     e.target.value = ''
-    if (!file) return
-    setCameraError('')
+    if (!file || cameraBusy || busy) return
+    resetScan()
     // Validate before touching any scanner instance.
     if (!file.type || !file.type.startsWith('image/')) {
       setCameraError('Unsupported file type. Upload a PNG or JPEG image of the QR code.')
@@ -205,13 +231,14 @@ function QrScannerPanel({ events }) {
     let scanner = null
     try {
       const { Html5Qrcode } = await import('html5-qrcode')
+      if (!readerRef.current) return
       scanner = new Html5Qrcode('qr-reader')
-      const decoded = await scanner.scanFile(file, true)
-      handleDecoded(decoded)
+      const decoded = await scanner.scanFile(file, false)
+      handleDecoded(decoded, 'the uploaded image')
     } catch {
       setCameraError('No QR code could be read from that image. Try a clearer photo, or paste the token manually.')
     } finally {
-      if (scanner) {
+      if (scanner && readerRef.current) {
         try { scanner.clear() } catch { /* ignore */ }
       }
       setBusy('')
@@ -221,6 +248,7 @@ function QrScannerPanel({ events }) {
   const runVerify = async () => {
     if (!effectiveEventId || !token.trim()) return
     setBusy('verify')
+    setConfirmingCheckIn(false)
     setResult(null)
     try {
       const res = await attendanceApi.verify(Number(effectiveEventId), token.trim())
@@ -243,7 +271,7 @@ function QrScannerPanel({ events }) {
   }
 
   const runCheckIn = async () => {
-    if (!effectiveEventId || !token.trim()) return
+    if (!confirmingCheckIn || scanBusy || !effectiveEventId || !token.trim()) return
     setBusy('checkin')
     setResult(null)
     try {
@@ -257,7 +285,7 @@ function QrScannerPanel({ events }) {
       pushHistory({ label: 'Checked in', detail: data?.ticket_number || '', ok: true })
     } catch (err) {
       const msg = err?.response?.data?.detail || 'Check-in failed.'
-      const duplicate = err?.response?.status === 409
+      const duplicate = err?.response?.status === 409 && err.response.data?.code === 'already_checked_in'
       setResult({
         tone: duplicate ? 'warn' : 'error',
         title: duplicate ? 'Already checked in' : 'Check-in failed',
@@ -268,15 +296,6 @@ function QrScannerPanel({ events }) {
       setBusy('')
       setConfirmingCheckIn(false)
     }
-  }
-
-  const requestCheckIn = () => {
-    if (!token.trim()) return
-    if (!confirmingCheckIn) {
-      setConfirmingCheckIn(true)
-      return
-    }
-    runCheckIn()
   }
 
   const runManual = async () => {
@@ -307,10 +326,14 @@ function QrScannerPanel({ events }) {
   }
 
   return (
-    <div style={{ display: 'grid', gap: 20 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20 }}>
       <div>
         <label className="field-label" htmlFor="scan-event">Event</label>
-        <select id="scan-event" className="select" value={effectiveEventId} onChange={(e) => setEventId(e.target.value)}>
+        <select id="scan-event" className="select" value={effectiveEventId} disabled={scanBusy} onChange={(e) => {
+          setEventId(e.target.value)
+          setManualTicketId('')
+          resetScan()
+        }}>
           {events.map((ev) => (
             <option key={ev.id} value={ev.id}>{ev.title} — {formatEventDate(ev.start_time || ev.start_datetime || ev.start_date)}</option>
           ))}
@@ -320,7 +343,7 @@ function QrScannerPanel({ events }) {
       <div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
           {!cameraOn ? (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => startCamera()} disabled={cameraBusy}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => startCamera()} disabled={cameraBusy || !!busy}>
               {cameraBusy ? <Loader2 size={15} className="animate-spin" /> : <Camera size={15} />} Start Camera
             </button>
           ) : (
@@ -328,15 +351,16 @@ function QrScannerPanel({ events }) {
               <CameraOff size={15} /> Stop Camera
             </button>
           )}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={switchCamera} disabled={cameraBusy}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={switchCamera} disabled={cameraBusy || !!busy}>
             <SwitchCamera size={15} /> {facingMode === 'environment' ? 'Use front camera' : 'Use rear camera'}
           </button>
-          <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
+          <button type="button" className="btn btn-outline btn-sm" disabled={cameraBusy || !!busy} onClick={() => uploadRef.current?.click()}>
             <Upload size={15} /> Upload QR image
-            <input type="file" accept="image/*" onChange={handleImageUpload} style={{ display: 'none' }} aria-label="Upload QR image" />
-          </label>
+          </button>
+          <input ref={uploadRef} type="file" accept="image/*" onChange={handleImageUpload} hidden aria-label="Upload QR image" />
         </div>
-        <div id="qr-reader" style={{ width: '100%', maxWidth: 420, borderRadius: 14, overflow: 'hidden', display: cameraOn ? 'block' : 'none' }} />
+        {/* html5-qrcode measures this element before start() resolves. */}
+        <div ref={readerRef} id="qr-reader" style={{ width: '100%', maxWidth: 420, borderRadius: 14, overflow: 'hidden' }} />
         {cameraError && (
           <div className="alert alert-error" role="alert" style={{ marginTop: 12, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -356,21 +380,22 @@ function QrScannerPanel({ events }) {
           rows={3}
           placeholder="Paste the attendee's QR token here, or scan/upload above"
           value={token}
-          onChange={(e) => { setToken(e.target.value); setDetected(false); setConfirmingCheckIn(false) }}
+          disabled={scanBusy}
+          onChange={(e) => { setToken(e.target.value); setDetected(false); setConfirmingCheckIn(false); setResult(null) }}
         />
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
-          <button type="button" className="btn btn-outline btn-sm" onClick={runVerify} disabled={!token.trim() || busy === 'verify'}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={runVerify} disabled={!token.trim() || scanBusy}>
             {busy === 'verify' ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />} Verify ticket
           </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={requestCheckIn} disabled={!token.trim() || busy === 'checkin'}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setConfirmingCheckIn(true)} disabled={!token.trim() || scanBusy || confirmingCheckIn}>
             {busy === 'checkin' ? <Loader2 size={15} className="animate-spin" /> : <ScanLine size={15} />} Check in ticket
           </button>
         </div>
         {confirmingCheckIn && (
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12, padding: '12px 14px', border: '1px solid #FDE68A', background: '#FFFBEB', borderRadius: 12 }}>
             <span style={{ fontSize: 14, fontWeight: 600 }}>Confirm check-in for this ticket?</span>
-            <button type="button" className="btn btn-primary btn-sm" onClick={runCheckIn} disabled={busy === 'checkin'}>Yes, check in</button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmingCheckIn(false)}>Cancel</button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={runCheckIn} disabled={scanBusy}>Yes, check in</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmingCheckIn(false)} disabled={scanBusy}>Cancel</button>
           </div>
         )}
       </div>
@@ -386,7 +411,7 @@ function QrScannerPanel({ events }) {
         <label className="field-label" htmlFor="scan-manual">Manual check-in by ticket ID</label>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <input id="scan-manual" className="input" type="number" min="1" placeholder="Ticket ID" value={manualTicketId} onChange={(e) => setManualTicketId(e.target.value)} style={{ maxWidth: 220 }} />
-          <button type="button" className="btn btn-outline btn-sm" onClick={runManual} disabled={busy === 'manual'}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={runManual} disabled={scanBusy || confirmingCheckIn}>
             {busy === 'manual' ? <Loader2 size={15} className="animate-spin" /> : <ScanLine size={15} />} Manual check-in
           </button>
         </div>
@@ -400,8 +425,8 @@ function QrScannerPanel({ events }) {
           <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Recent scans</h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {history.map((h, i) => (
-              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 10, fontSize: 14 }}>
-                <span style={{ fontWeight: 600, color: h.ok ? '#059669' : '#B91C1C' }}>{h.label}</span>
+              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 10, fontSize: 14, overflowWrap: 'anywhere' }}>
+                <span style={{ fontWeight: 600, color: h.ok ? '#047857' : '#B91C1C' }}>{h.label}</span>
                 <span style={{ color: 'var(--text-muted)' }}>{h.detail}</span>
               </div>
             ))}

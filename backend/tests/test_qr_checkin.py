@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from app.core.security import hash_password
 from app.models.category import Category
 from app.models.user import User, UserRole
@@ -28,7 +30,7 @@ def _login(client, email):
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
-def _seed_event(client, db_session, organizer_headers):
+def _seed_event(client, db_session, organizer_headers, *, starts_in=timedelta(hours=1)):
     now = datetime.now(UTC)
     cat = Category(
         name=f"Cat-{now.timestamp()}",
@@ -39,8 +41,8 @@ def _seed_event(client, db_session, organizer_headers):
     db_session.commit()
     db_session.refresh(cat)
 
-    start = now + timedelta(hours=1)
-    end = now + timedelta(hours=3)
+    start = now + starts_in
+    end = start + timedelta(hours=2)
     payload = {
         "title": "Event",
         "description": "d",
@@ -119,6 +121,7 @@ def test_qr_verify_and_checkin_flow(client, db_session):
         headers=org_h,
     )
     assert dup.status_code == 409
+    assert dup.json()["code"] == "already_checked_in"
 
     verify2 = client.post(
         f"/api/v1/events/{event['id']}/tickets/verify",
@@ -157,12 +160,56 @@ def test_tampered_and_wrong_event_qr_rejected(client, db_session):
     )
     assert bad.status_code == 400
 
+    # HMAC-SHA256 has two unused bits in the final base64url character.
+    # Changing only those bits must not create another accepted token.
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    alias = token[:-1] + alphabet[alphabet.index(token[-1]) ^ 1]
+    noncanonical = client.post(
+        f"/api/v1/events/{event['id']}/check-in",
+        json={"qr_token": alias},
+        headers=org_h,
+    )
+    assert noncanonical.status_code == 400
+
     wrong_event = client.post(
         f"/api/v1/events/{event2['id']}/tickets/verify",
         json={"qr_token": token},
         headers=org_h,
     )
     assert wrong_event.status_code == 409
+    assert wrong_event.json()["code"] != "already_checked_in"
+
+
+@pytest.mark.parametrize("cancelled", [True, False], ids=["cancelled", "too-early"])
+def test_closed_event_rejects_qr_and_manual_checkin(client, db_session, cancelled):
+    _mk_user(db_session, "host@example.com", UserRole.ORGANIZER.value)
+    _mk_user(db_session, "guest@example.com", UserRole.ATTENDEE.value)
+    org = _login(client, "host@example.com")
+    guest = _login(client, "guest@example.com")
+    event, tt = _seed_event(
+        client, db_session, org, starts_in=timedelta(hours=1 if cancelled else 48)
+    )
+    path = f"/api/v1/events/{event['id']}"
+    booking = client.post(
+        f"{path}/register", json={"ticket_type_id": tt["id"]}, headers=guest
+    )
+    assert booking.status_code == 201
+    ticket_id = booking.json()["tickets"][0]["id"]
+    token = client.get(f"/api/v1/tickets/{ticket_id}/qr", headers=guest).json()[
+        "qr_token"
+    ]
+    if cancelled:
+        assert client.post(f"{path}/cancel", headers=org).status_code == 200
+    for suffix, payload in [
+        ("", {"qr_token": token}),
+        ("/manual", {"ticket_id": ticket_id}),
+    ]:
+        result = client.post(f"{path}/check-in{suffix}", headers=org, json=payload)
+        assert result.status_code == 409
+        assert result.json()["code"] != "already_checked_in"
+        reason = "Event is cancelled" if cancelled else "not within the check-in window"
+        assert reason in result.json()["detail"]
+    assert client.get(f"{path}/attendance", headers=org).json() == []
 
 
 def test_manual_checkin_and_attendance_summary(client, db_session):
