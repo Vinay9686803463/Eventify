@@ -18,13 +18,14 @@
 
 ### Verification environment and limits
 
-- **Database safety:** isolated SQLite and PostgreSQL 18 on private Unix sockets, TCP disabled. Test-only signing values and synthetic users, registrations and tickets. The five existing migrations ran only on newly created, empty local test databases. No Neon connection, account change, database reset, secret rotation, commit, push or deployment in this pass.
-- **Backend:** 135 passed, 0 skipped, 0 failed (81.38 s); one upstream Starlette `TestClient`/`httpx` deprecation warning. Includes five PostgreSQL concurrency tests. Ruff lint and format passed (100 files); `pip check` passed. Alembic `current` = sole `head` = `f1a2b3c4d5e6`; `check` reported no new upgrade operations.
-- **Frontend and dependencies:** ESLint, Oxlint and Vite production build passed (2,943 modules). `pip-audit` against `backend/requirements.txt` and `npm audit --audit-level=low` reported no known vulnerabilities.
-- **Data and requests:** before browser mutations, read-only SQL found 26 published events, 10 active categories, 8 active venues, 6 test users, 2 confirmed bookings and 4 tickets. Admin cards matched; attendance showed 4 issued and 0 checked in. The test attendee had 1 upcoming event, 1 registration, 2 available tickets and 1 favorite. Authenticated overview requests: attendee **1**, organizer **3**, admin **4**, with no repeated endpoint on any of those loads. This measures local behavior, not hosted latency or load capacity.
-- **Email:** offline Gmail/587 STARTTLS configuration passed, and mocked email Playwright passed **32/32** at 1440 and 360 px. No real email sent. The [earlier approved Gmail result](#email-configuration-verification) is retained. The checked local frontend origin is not HTTPS; production email links need the deployed HTTPS origin.
-- **QR:** both [physical camera tests](QR_SCANNER_TESTING.md) remain passed. The old host lab, socket and port 15173 listener were absent. **Device cleanup unconfirmed:** no Android device was attached for `adb reverse --list`. The physical scans and device-side forwarding status are separate findings.
-- **Coverage limits:** the same-origin build ran on loopback in Chrome. Real assistive technology, other browser engines, public HTTPS, deployed CORS and production latency were not verified here. Payments are simulated. Mail is best-effort; rate limits are per process.
+- **Database safety:** isolated SQLite and PostgreSQL 18 on private Unix sockets. Fresh DBs used for mutation/browser reruns (`eventify_check`, `eventify_final`, `eventify_release`, `eventify_signoff`); no populated DB reset. Test-only signing values and synthetic users/registrations/tickets. The five existing migrations ran only on newly created, empty local test databases. No Neon connection, account change, database reset, secret rotation, commit, push or deployment in this pass.
+- **Backend:** 141 passed, 0 failed, 0 skipped, 1 warning; targeted edge-case pytest selection also passed after fixes. Includes PostgreSQL admission/cancellation race coverage. Ruff check and `ruff format --check` passed (100 files). `pip check` passed. Alembic on fresh DBs: all 5 migrations applied; `current` = `head` = `f1a2b3c4d5e6`; `check` reported no new upgrade operations.
+- **Frontend and dependencies:** ESLint, Oxlint and Vite production build passed (2,943 modules, isolated build). `pip-audit -r backend/requirements.txt --progress-spinner off` reported no known vulnerabilities; `npm audit --audit-level=low` reported 0 vulnerabilities.
+- **Data and requests:** before browser mutations, read-only SQL/API sanity checks on the isolated fixture found 26 published events, 10 active categories, 8 active venues, 6 test users, 2 confirmed bookings and 4 tickets. Explore showed 26/26 and Today 1/1. Admin cards and attendance counts matched issued/checked-in records (4 issued, 0 checked in). The test attendee had 1 upcoming event, 1 registration, 2 available tickets and 1 favorite. Authenticated overview requests: attendee **1**, organizer **3**, admin **4**, with no repeated endpoint on those loads. Organizer analytics showed no extra per-event registration fetch after load. This measures local behavior, not hosted latency or load capacity.
+- **Email:** offline Gmail/587 STARTTLS configuration check passed (`python scripts/test_email.py --check`: provider smtp, port 587, STARTTLS, credentials configured, Eventify sender). Mocked email Playwright passed **32/32** (1440px and 360px). No real email sent. The [earlier approved Gmail result](#email-configuration-verification) is retained. The checked local frontend origin is not HTTPS; production email links need the deployed HTTPS origin.
+- **QR:** both [physical camera tests](QR_SCANNER_TESTING.md) remain passed (17 Dec 2026, 00:13:16 IST and 00:25:23 IST, one admission and one duplicate rejection each). Current automated regression used signed test tickets/simulated media only: QR/manual admission and QR/cancellation races produced one success and one conflict with no duplicate check-ins; scanner responsive-axe passed **6/6** with 0 axe violations. Old host lab/socket/port 15173 listener were absent. **Device cleanup unconfirmed:** no Android device was attached for `adb reverse --list`; with the authorized phone connected, remove only `tcp:15173` if still present.
+- **Browser/UI automation (isolated same-origin build, Chromium/Playwright):** authenticated Playwright **87/87 passed** (expected only 401 `/api/v1/auth/login`, 400 `/api/v1/auth/change-password`, 409 `/api/v1/events/20/check-in`); responsive-axe **18/18 passed**; scanner responsive-axe **6/6 passed, 0 axe violations**; email Playwright **32/32 passed**; UI interactions **28 axe scans, 0 failures**; light matrix **258 views, 258 axe scans, 0 failures**; dark matrix **258 views, 258 axe scans, 0 failures**; affected-pages script **48 axe scans, 0 violations** (plus earlier focused 50-scan pass during fix). No unexpected console/page/network errors were observed in the final affected-pages pass.
+- **Coverage limits:** same-origin loopback build in Chrome only. Real assistive technology, touch-device ergonomics, non-Chromium browsers, public HTTPS, deployed CORS, hosted latency/load, and real payment gateway behavior were not verified. Payments are simulated. Mail is best-effort; rate limits are per process.
 
 ## Earlier audit history
 
@@ -442,32 +443,32 @@ Redis (documented).
   views. The test now fails if the scanner cannot be opened. Ruff, ESLint,
   Oxlint and the isolated production build passed.
 
-## Step 4 — Earlier UI and accessibility testing (2026-12-17): PASS
+## Step 4 — Final UI and accessibility verification (2026-12-17): PASS
 
-Scope: Customer/public, attendee, organizer, and admin pages on an isolated local production build (disposable PostgreSQL, no Neon changes). Physical QR and real SMTP tests were not repeated.
+Scope: customer/public, attendee, organizer, and admin pages on an isolated local production build (disposable PostgreSQL private socket cluster, no Neon changes). Physical QR and real SMTP tests were not repeated.
 
 | Check | Result |
 | --- | --- |
 | Frontend ESLint (`npm run lint`) | PASS |
 | Frontend Oxlint (`npm run lint:ox`) | PASS |
-| Frontend production build (`npm run build`) | PASS |
-| Backend targeted Ruff (`check` + `format --check`) | PASS |
-| Backend pytest (isolated DB, `EMAIL_PROVIDER=none`) | **129 passed**, 1 warning (existing Starlette/TestClient httpx deprecation) |
-| `ui-accessibility.mjs` matrix (43 views × 360/768/1440 × light/dark) | **258 views, 258 axe scans, 0 failures** |
-| `ui-accessibility.mjs --layout-only` (320/901/1025/1201 × light/dark) | **344 views, 0 failures** |
-| `ui-accessibility.mjs --interactions` (keyboard/focus/states/data, light+dark) | **28 axe scans, 0 failures** |
-| `responsive-axe.mjs` (attendee/organizer/admin, 6 widths) | **18/18 passed**, axe 0 serious/critical |
-| `authenticated.spec.mjs` (authenticated flows + QR image upload/manual verify/check-in) | **72/72 passed** |
+| Frontend production build (`npm run build`) | PASS (2943 modules) |
+| Backend Ruff (`check` + `format --check`) | PASS (100 files) |
+| Backend pytest (isolated DBs, `EMAIL_PROVIDER=none`) | **141 passed, 0 failed, 0 skipped, 1 warning** |
+| `authenticated.spec.mjs` (authenticated flows/regressions) | **87/87 passed** (expected 401 login / 400 change-password / 409 check-in only) |
+| `responsive-axe.mjs` (attendee/organizer/admin, 360/390/768/1024/1440/1920) | **18/18 passed**, axe 0 serious/critical |
+| `responsive-axe.mjs --scanner` (360/390/768/1024/1440/1920) | **6/6 passed**, 0 axe violations |
+| `email.spec.mjs` (mocked email flows) | **32/32 passed** |
+| `ui-accessibility.mjs --interactions` | **28 axe scans, 0 failures** |
+| `ui-accessibility.mjs` light matrix (43 views × 360/768/1440) | **258 views, 258 axe scans, 0 failures** |
+| `ui-accessibility.mjs` dark matrix (43 views × 360/768/1440) | **258 views, 258 axe scans, 0 failures** |
+| Affected-pages focused Playwright (organizer tickets/outage, event details, checkout; light+dark × 360/390/768/1024/1440/1920) | **50 axe scans, 0 violations**; no unexpected page/console/request failures |
 
-Fixes made during Step 4 (no intentional design overhaul):
-- System dark theme (`prefers-color-scheme: dark`) with preserved purple branding and dark-scheme form controls.
-- Mobile overflow/wrapping fixes (checkout quantity controls, footer/grid, dashboard/cards).
-- Dashboard deep-linkable sections (`?section=`) and route-change focus/scroll handling.
-- Keyboard accessibility: skip-link main-focus, mobile menu Escape/focus return, dashboard drawer dialog + inert background + Escape/focus restore, keyboard-operable account menus, visible focus rings, keyboard-scrollable overflowing tables.
-- Attendee data fixes: registration detail/ticket payloads now carry event title/date/location/venue summary; booking confirmation and ticket views no longer show missing event metadata/placeholders for confirmed bookings.
-- Admin analytics: demo payment revenue summary loads on Analytics (not only Payments) and chart axes/tooltip use theme-aware colors.
-- Organizer scanner: QR image upload retries dense ticket PNG decode with a resampled canvas; camera/manual verification unchanged.
+Fixes confirmed by this pass:
+- Session logout captures token before local storage clear; stale logout cannot clear next session.
+- Dashboard counts use actual DB-backed aggregates/API totals; no extra organizer analytics per-event registration fetch after load.
+- Public catalogue pagination/date/cover logic fixed (Explore 26/26, Today 1/1, real featured/category data).
+- Post-admission cancellation/inventory races return conflict and preserve audit rows/seats.
+- QR/manual admission rejects inactive/cancelled/non-owned contexts; used/void tickets cannot download QR.
+- Scanner cleanup ends tracks before DOM removal and tolerates pending `play()` interruption.
 
-The earlier temporary browser artifacts are no longer available. This report records counts without storing credentials or signed fixtures.
-
-Full details: `docs/UI_ACCESSIBILITY_AUDIT.md`.
+Automated checks passed, but this is not full manual assistive-technology or real-device browser certification. Full details: `docs/UI_ACCESSIBILITY_AUDIT.md`.

@@ -2,20 +2,20 @@
 
 **Date:** 2026-12-17  
 **Scope:** Customer/public, attendee, organizer, and admin pages.  
-**Method:** source inspection, isolated local production build, Playwright browser checks, axe-core, ESLint/Oxlint, backend pytest. No Neon data was changed. No physical QR or real SMTP tests were repeated.
+**Method:** source inspection, isolated local production build, Playwright browser checks, axe-core, ESLint/Oxlint, backend pytest, and focused browser regressions. No Neon data was changed. No real SMTP was sent. No physical QR/camera scan was repeated.
 
 ## Result
 
-**PASS** for the Step 4 automated UI/accessibility checks run in this environment.
+**PASS** for the automated Step 4 UI/accessibility checks completed in this environment.
 
-Remaining items are manual/device checks (real screen reader, real touch devices, real browser/device matrix beyond Playwright/Chromium) and non-UI product limitations already tracked in `docs/WEBSITE_AUDIT.md`.
+Manual limits remain: real screen-reader UX (NVDA/VoiceOver/TalkBack), touch-device ergonomics, non-Chromium/browser-matrix QA, and public deployed HTTPS/browser behavior were not verified here.
 
 ## Environment
 
-- Frontend: Vite production build served by the FastAPI app on an isolated local stack (`http://127.0.0.1:15184`, same-origin `/api/v1`).
-- Database: disposable PostgreSQL 18 database on a private Unix socket (`/tmp/opencode/eventify-ui-W2Ms7zLK`, DB `eventify_ui_final2` for the final interaction run; earlier Step 4 runs used disposable `eventify_ui_test`/`eventify_ui_final`). No Neon connection.
-- Browser: system Google Chrome via Playwright (`/usr/bin/google-chrome`, `chromiumSandbox: true`); Playwright bundled Chromium is not installed in this environment.
-- Test data: synthetic users/events/bookings/favorites/notifications/tickets created only in the isolated DB.
+- Frontend: Vite production build served by the FastAPI app on an.
+- Database: disposable PostgreSQL 18 private Unix-socket cluster. Final browser/signoff DB: `eventify_signoff` (earlier isolated runs also used `eventify_check`, `eventify_final`, `eventify_release`). No Neon connection.
+- Browser: system Google Chrome via Playwright (`/usr/bin/google-chrome`, `chromiumSandbox: true`).
+- Test data: synthetic users/events/bookings/favorites/notifications/tickets created only in isolated local databases.
 
 ## Checks Run
 
@@ -23,14 +23,18 @@ Remaining items are manual/device checks (real screen reader, real touch devices
 | --- | --- |
 | `npm run lint` (frontend) | PASS |
 | `npm run lint:ox` (frontend) | PASS |
-| `npm run build` (frontend production build) | PASS |
-| `ruff check`/`ruff format --check` on touched backend files | PASS |
-| `pytest -q` (backend, isolated temp DB, `EMAIL_PROVIDER=none`) | PASS — 129 passed, 1 warning |
-| `frontend/e2e/ui-accessibility.mjs` (43 views × 360/768/1440 × light/dark, layout + console/page errors + axe) | PASS — 258 views, 258 axe scans, 0 failures |
-| `frontend/e2e/ui-accessibility.mjs --layout-only` (320/901/1025/1201 × light/dark) | PASS — 344 views, 0 axe scans, 0 failures |
-| `frontend/e2e/ui-accessibility.mjs --interactions` (keyboard/focus/state/data flows, light + dark) | PASS — 28 axe scans, 0 failures |
-| `frontend/e2e/responsive-axe.mjs` (attendee/organizer/admin at 360/390/768/1024/1440/1920) | PASS — 18/18 checks, axe 0 serious/critical |
-| `frontend/e2e/authenticated.spec.mjs` (authenticated flows incl. mobile portal checks) | PASS — 72/72 |
+| `npm run build` | PASS (2943 modules) |
+| `python -m ruff check backend` | PASS |
+| `python -m ruff format --check backend` | PASS (100 files already formatted) |
+| `pytest` (backend, isolated DBs, `EMAIL_PROVIDER=none`) | PASS — 141 passed, 0 failed, 0 skipped, 1 warning |
+| `frontend/e2e/authenticated.spec.mjs` (isolated production build) | PASS — 87/87 (expected 401 login / 400 change-password / 409 check-in responses observed) |
+| `frontend/e2e/responsive-axe.mjs` (attendee/organizer/admin at 360/390/768/1024/1440/1920) | PASS — 18/18, axe 0 serious/critical |
+| `frontend/e2e/responsive-axe.mjs --scanner` (scanner at 360/390/768/1024/1440/1920) | PASS — 6/6, 0 axe violations |
+| `frontend/e2e/email.spec.mjs` (mocked email flows) | PASS — 32/32 |
+| `frontend/e2e/ui-accessibility.mjs --interactions` (keyboard/focus/states/data flows) | PASS — 28 axe scans, 0 failures |
+| `frontend/e2e/ui-accessibility.mjs` light run (43 views × 360/768/1440) | PASS — 258 views, 258 axe scans, 0 failures |
+| `frontend/e2e/ui-accessibility.mjs` dark run (43 views × 360/768/1440) | PASS — 258 views, 258 axe scans, 0 failures |
+| Affected-pages Playwright check (organizer tickets/outage, event details, checkout; light+dark × 360/390/768/1024/1440/1920) | PASS — 50 axe scans, 0 violations; no page errors/unexpected console errors/unexpected failed requests |
 
 The existing backend warning is unchanged: `StarletteDeprecationWarning` from FastAPI/Starlette `TestClient`'s httpx integration.
 
