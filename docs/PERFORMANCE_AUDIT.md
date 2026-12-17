@@ -1,5 +1,30 @@
 # Eventify Performance Audit (fresh verification)
 
+## Step 5 local verification addendum (17 December 2026)
+
+This addendum supplements (does not replace) the earlier Neon-backed
+measurements below. The Step 5 run used the disposable local harness
+(`scripts/e2e_harness.py`, private Unix-socket PostgreSQL clone per suite,
+separate frontend/API loopback origins, no Neon).
+
+- **API coverage / correctness:** 187 pytest tests passed with 76/76 OpenAPI
+  operations returning a 2xx during coverage.
+- **N+1 review fix (real PostgreSQL regression):** 30 reviews required 32
+  SELECTs before eager-loading author names and 2 SELECTs after. Over 20
+  samples the review endpoint median improved 44.46ms → 12.32ms (p95 65.25ms →
+  16.48ms).
+- **Representative local API medians (20 samples, earlier Step 5 baseline):**
+  health 2.91ms, catalogue 10.21ms, search 7.14ms, detail 4.67ms, availability
+  9.47ms, attendee dashboard API 20.49ms, organizer dashboard API 16.27ms,
+  reserve 23.25ms, checkout 17.65ms, check-in 13.22ms.
+- **UI medians (5 samples, baseline):** attendee 1388.83ms, organizer 1307.44ms,
+  admin 1127.20ms; dashboard request counts 1/3/4 respectively.
+- **Final `--all` performance suite:** completed successfully (see private
+  `/tmp/opencode/eventify-results-sr7mqe04/performance.log` for the raw local
+  run). Values are local-loopback measurements, not production-host latency.
+- **Historical Neon numbers below remain historical evidence**; do not treat them
+  as the final Step 5 production measurement.
+
 ## Confirmed root causes (fixed in source)
 1. **Neon pooled-endpoint startup parameter rejection** — `options=-c statement_timeout=15000` in the startup packet was rejected by Neon pooler (`unsupported startup parameter`), failing new connections => 500s / dashboard failure. Fixed by applying `SET LOCAL statement_timeout='15000ms'` per transaction (`begin` event), not at startup.
 2. **IPv6-first DNS on an IPv4-only route** — libpq tried unreachable AAAA records and stalled to connect timeout. Fixed by resolving an IPv4 `hostaddr` at **connect time** (`do_connect`) while keeping `host=<hostname>` for TLS/SNI/cert verification. Resolution is per-connection (not pinned at import) so DNS/endpoint changes are picked up; on resolution failure the driver falls back to normal DNS.

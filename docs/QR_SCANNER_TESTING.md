@@ -194,3 +194,13 @@ the test organizer email and password on separate lines. The organizer needs
 an event. Optionally set `E2E_CHROMIUM_PATH`. From `frontend/`, run
 `node e2e/responsive-axe.mjs --scanner`. This mode uses a simulated camera
 and performs no registrations or admissions.
+
+## Current automated scanner result (17 December 2026 final pass)
+
+The full harness (`python3 scripts/e2e_harness.py --all`) reran the simulated
+camera/QR suite on an isolated per-suite database: **6/6 scanner checks passed**
+with 0 axe violations (idle, permission error, streaming at 1920/1440/1024/768/
+390/360, verification/confirmation and history views). The authenticated suite
+also passed explicit-confirmation check-in, duplicate-scan rejection and manual
+check-in (87/87 overall). Signing keys were disposable per run. The physical
+laptop/phone scans above remain historical evidence and were not repeated.

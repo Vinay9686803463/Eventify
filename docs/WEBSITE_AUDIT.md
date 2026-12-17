@@ -4,6 +4,37 @@
 
 **Scope:** Steps 1–4, working tree based on `dc9551a` (`main` and `origin/main` at inspection). This section supersedes earlier counts. The previous commits already contained the core portals, transactional mail, signed QR flows, responsive layout, dark theme and accessibility work. The current review found additional data, session and lifecycle defects.
 
+### Step 5 local release-gate addendum (same date, post-Step 4)
+
+This addendum records the Step 5 hardening/verification pass. It does **not**
+replace the physical QR/Gmail evidence from Steps 2–3.
+
+- **Git/CI:** working changes were committed as `410e1fd` and pushed to
+  `origin/main` by another process (not by this agent). GitHub Actions CI run
+  `50064775212` for `410e1fd` completed **success** (backend + frontend jobs).
+  Local working tree after that push contains only small uncommitted doc/test
+  fixes and an interactions-suite race fix.
+- **Python 3.12 / backend:** `compileall` clean. `pytest -q --api-coverage`
+  passed **187 tests, 1 warning** (Starlette httpx TestClient deprecation),
+  with **76/76** OpenAPI operations receiving a 2xx success during the run.
+  Ruff check/format clean (migrations included).
+- **Frontend:** ESLint + Oxlint clean; `npm audit --audit-level=low` 0
+  vulnerabilities; production build clean (chunk-size warning only).
+- **Browser harness (`scripts/e2e_harness.py --all`, disposable private
+  PostgreSQL/migrations/cloned DBs, no Neon, no real SMTP):** smoke 8/8,
+  authenticated 87/87, email 32/32, responsive PASS, scanner PASS,
+  interactions PASS after a race fix (28 axe scans, 0 failures), ui-light
+  258/258 axe clean, ui-dark 258/258 axe clean, affected 62/62 axe clean,
+  axe 9/9 clean, workflows 13/13, performance completed.
+- **Security/runtime:** trusted XFF handling, auth/API rate limits, CORS allow
+  list, security headers, production config validation, and idempotent payment
+  race coverage verified locally. Real Uvicorn (no proxy headers) returned 200
+  health, 503 ready on isolated DB outage, HSTS on HTTPS health response,
+  correct CORS preflight allow/deny, and trusted/malformed XFF limiter behavior.
+- **Deployment blocker (external):** Render free web services block outbound
+  SMTP ports 25/465/587, so Gmail SMTP cannot run on Render free tier. Hosted
+  HTTPS/CORS/backup-restore and real-device QA remain external.
+
 ### Reproduced issues and fixes
 
 | Area | Before | Verified behavior |
@@ -26,6 +57,20 @@
 - **QR:** both [physical camera tests](QR_SCANNER_TESTING.md) remain passed (17 Dec 2026, 00:13:16 IST and 00:25:23 IST, one admission and one duplicate rejection each). Current automated regression used signed test tickets/simulated media only: QR/manual admission and QR/cancellation races produced one success and one conflict with no duplicate check-ins; scanner responsive-axe passed **6/6** with 0 axe violations. Old host lab/socket/port 15173 listener were absent. **Device cleanup unconfirmed:** no Android device was attached for `adb reverse --list`; with the authorized phone connected, remove only `tcp:15173` if still present.
 - **Browser/UI automation (isolated same-origin build, Chromium/Playwright):** authenticated Playwright **87/87 passed** (expected only 401 `/api/v1/auth/login`, 400 `/api/v1/auth/change-password`, 409 `/api/v1/events/20/check-in`); responsive-axe **18/18 passed**; scanner responsive-axe **6/6 passed, 0 axe violations**; email Playwright **32/32 passed**; UI interactions **28 axe scans, 0 failures**; light matrix **258 views, 258 axe scans, 0 failures**; dark matrix **258 views, 258 axe scans, 0 failures**; affected-pages script **48 axe scans, 0 violations** (plus earlier focused 50-scan pass during fix). No unexpected console/page/network errors were observed in the final affected-pages pass.
 - **Coverage limits:** same-origin loopback build in Chrome only. Real assistive technology, touch-device ergonomics, non-Chromium browsers, public HTTPS, deployed CORS, hosted latency/load, and real payment gateway behavior were not verified. Payments are simulated. Mail is best-effort; rate limits are per process.
+
+## Final release verification — 17 December 2026 (current pass)
+
+This addendum records the latest complete run after the XFF hardening, isolation
+harness repair and Python 3.12 alignment. It does not replace the historical
+physical-QR or real-Gmail evidence retained below.
+
+- **Python 3.12.16** isolated env (`/tmp/eventify-py312`, system/backend 3.14 env untouched): `compileall -q app tests migrations scripts main.py` PASS; **187 passed, 0 failed, 0 skipped, 1 warning** (Starlette TestClient deprecation). `ruff check .` and `ruff format --check .` clean repository-wide (118 files, target `py312`).
+- **Frontend:** ESLint PASS, Oxlint PASS, `npm run build` PASS. `pip-audit`: no known vulnerabilities; `npm audit --omit=dev`: 0 vulnerabilities.
+- **Reusable harness:** `python3 scripts/e2e_harness.py --all` (fresh private Unix-socket PostgreSQL, Alembic upgrade/current/check, service-based seed, per-suite DB clone, loopback frontend/API, mocked SMTP, `--no-proxy-headers`). Evidence: `/tmp/opencode/eventify-results-sr7mqe04` plus the interactions rerun `/tmp/opencode/eventify-results-dq7wuzfx`.
+- **Browser matrix (all green):** smoke **8/8**; authenticated **87/87** (the 401 login, 400 change-password and 409 duplicate-check-in responses are intentional assertion cases and the "no unexpected HTTP/console/page/network errors" check passes); mocked email **32/32**; responsive **18/18**; scanner **6/6** with 0 axe violations; interactions **28 axe scans, 0 failures**; light **258 views/258 scans, 0 failures**; dark **258/258, 0 failures**; affected **62 views/62 scans, 0 failures**; axe-check **9 scans, 0 violations**; cross-origin security workflows **13/13**.
+- **Runtime (loopback, real browser + API):** API medians 3–21 ms (p95 ≤ 61 ms); UI dashboard loads ~0.92–0.94 s median (p95 ≤ 0.95 s), home 247 ms, Explore 127 ms, search 121 ms, details 137 ms, checkout 117 ms, ticket download 134 ms. Duplicate API requests were **0** on all tracked dashboard and booking flows.
+- **Security:** 24 rate-limit unit regressions pass, including spoofed/rotating XFF, trusted-proxy right-to-left chain, malformed/scoped/IPv4-mapped addresses, invalid config, 429/expiry/concurrency and Uvicorn proxy-normalization interaction. Browser workflows verified separate origins, CORS, no-store, CSP/X-Frame-Options/Permissions-Policy, inert stored XSS, IDOR denials and untrusted-XFF limiter behavior.
+- **Database safety:** no Neon connection, write, migration or reset; no real email, payment, secret rotation, commit, push or deploy. The existing port-8000 uvicorn process was not touched. Historical physical-QR and real-Gmail results remain valid as historical evidence only.
 
 ## Earlier audit history
 

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 
+import anyio
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -203,6 +204,48 @@ def test_forwarded_chain(monkeypatch, peer, headers, expected):
         }
     )
     assert rate_limit_module._client_ip(request) == expected
+
+
+def test_uvicorn_proxy_headers_and_app_trust_set_must_agree(monkeypatch):
+    """With Uvicorn proxy headers enabled, its normalized peer replaces the
+    socket peer. If that normalized peer is then trusted by the app's own
+    TRUSTED_PROXIES, a spoofable leftmost hop would be re-parsed and could
+    rotate rate-limit buckets. Verify the two trust sets must not overlap in a
+    way that re-trusts Uvicorn's already-normalized client. The supported
+    deployment uses ``--no-proxy-headers`` and trusts proxies only in the app,
+    so Uvicorn never rewrites the peer and client spoofing is impossible.
+    """
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    monkeypatch.setattr(
+        rate_limit_module.settings, "trusted_proxies_raw", "127.0.0.1/32"
+    )
+    captured = {}
+
+    async def downstream(scope, _receive, _send):
+        captured["scope"] = scope
+
+    middleware = ProxyHeadersMiddleware(downstream, trusted_hosts=["127.0.0.1"])
+
+    async def run():
+        await middleware(
+            {
+                "type": "http",
+                "client": ("127.0.0.1", 5000),
+                "headers": [(b"x-forwarded-for", b"198.51.100.7, 10.0.0.5")],
+            },
+            None,
+            None,
+        )
+
+    anyio.run(run)
+    request = Request(captured["scope"])
+    # Uvicorn chose the first untrusted hop from the right (10.0.0.5), NOT the
+    # user-controlled leftmost value (198.51.100.7).
+    assert request.client.host == "10.0.0.5"
+    # The normalized peer is not in the app's trusted set, so the app returns
+    # it verbatim and never re-parses the spoofable XFF chain.
+    assert rate_limit_module._client_ip(request) == "10.0.0.5"
 
 
 @pytest.mark.parametrize("network", ["*", "0.0.0.0/0", "::/0", "example.com"])

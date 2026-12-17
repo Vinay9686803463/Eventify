@@ -8,6 +8,15 @@
 
 **PASS** for the automated Step 4 UI/accessibility checks completed in this environment.
 
+**Step 5 rerun (17 December 2026, same local harness):** `scripts/e2e_harness.py --all`
+completed with ui-light **258 views / 258 axe scans / 0 failures**, ui-dark
+**258 views / 258 axe scans / 0 failures**, affected **62 views / 62 axe scans /
+0 failures**, dedicated axe suite **9 scans / 0 violations**, responsive PASS,
+scanner PASS, and interactions PASS (**28 axe scans, 0 failures**) after fixing
+an interactions-suite race (it waited for the filtered result count/title before
+asserting the "today" cards). The earlier CSP/font-console failure from the
+pre-fix matrix runs was not reproduced in this rerun.
+
 Manual limits remain: real screen-reader UX (NVDA/VoiceOver/TalkBack), touch-device ergonomics, non-Chromium/browser-matrix QA, and public deployed HTTPS/browser behavior were not verified here.
 
 ## Environment
@@ -107,3 +116,23 @@ The existing backend warning is unchanged: `StarletteDeprecationWarning` from Fa
 - Screen-reader UX (NVDA/VoiceOver/TalkBack), touch-device ergonomics, and browser-specific QA (Safari/iOS/Android/Firefox) were not run in this Linux/Playwright environment.
 - Real camera QR scan and real SMTP delivery were intentionally not repeated (already passed in prior steps).
 - Neon production data was not modified; validation used isolated local databases.
+
+## Current harness results (17 December 2026 final pass)
+
+The reusable harness (`python3 scripts/e2e_harness.py --all`, separate DB clone
+per suite) reproduced all automated accessibility checks against a production
+build on separate loopback frontend/API origins:
+
+| Suite | Current result |
+| --- | --- |
+| Light theme (`ui-light`) | 258 views, **258 axe scans, 0 failures** |
+| Dark theme (`ui-dark`) | 258 views, **258 axe scans, 0 failures** |
+| Affected pages (`affected`) | 62 views, **62 axe scans, 0 failures** |
+| Interactions (`interactions`) | **28 axe scans, 0 failures** (keyboard/navigation/state in light and dark) |
+| axe-check | **9 scans, 0 serious/critical violations** |
+| Responsive + scanner | 18/18 and 6/6 checks, 0 axe violations |
+
+The earlier interaction-state run hit a client-side date-filter render race; the
+spec now waits for the exact expected result count and the first expected card
+before asserting. Physical QR and real-Gmail evidence are unchanged historical
+results. No screen-reader or non-Chromium verification was performed.

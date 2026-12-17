@@ -175,3 +175,14 @@ createdb -h "$E2E_PG_SOCKET" -p "$E2E_PG_PORT" -U postgres eventify_email_test
    links on exit. No real mail service or Neon account is required.
 4. Stop the two test servers. Stop only this database with
    `pg_ctl -D "$E2E_PG_SOCKET/data" stop`, then discard its private temporary directory.
+
+## Current mocked-email result (17 December 2026 final pass)
+
+The reusable harness now starts the preview API itself (`--suite email`): it
+creates `eventify_email_test` as a template clone of the seeded private DB,
+sets `E2E_MAIL_DIR` to a fresh private directory, waits for `/health/ready`,
+captures reset links locally and never uses Gmail credentials. Result:
+**Email checks passed: 32/32** (desktop and mobile, reset link in fragment,
+single-use, stale refresh rejection, password restore and booking destination,
+no browser exceptions or overflow). The historical real-Gmail verification is
+retained in `docs/WEBSITE_AUDIT.md`; no real email was sent in this pass.

@@ -24,6 +24,27 @@
 - In-process sliding-window rate limits for auth endpoints and selected write endpoints (attendance verify/check-in, registration/payment/cancel, reviews, favorites/notifications writes, event mutations).
 - **Limitation:** in-process limiter is per worker/process; use Redis/shared store for multi-worker deployments.
 
+#### Reverse proxies and `X-Forwarded-For` (client-IP spoofing)
+- The rate limiter keys on the **immediate socket peer** by default. Client-supplied
+  `X-Forwarded-For` (XFF) values are **ignored** unless the peer is explicitly trusted.
+- `TRUSTED_PROXIES` (default empty) is a comma-separated list of proxy IPs/CIDRs that
+  are allowed to influence the client IP. Whole-internet ranges (`0.0.0.0/0`, `::/0`,
+  `*`) and invalid entries are rejected at settings-validation time.
+- When the peer is trusted, XFF hops are walked **right-to-left** and processing stops
+  at the **first untrusted hop** (the real client). A blindly trusted leftmost value
+  cannot buy a fresh bucket. Malformed/scoped addresses and an empty final hop fall
+  back to the last trusted peer, so garbage cannot mint an identity.
+- IPv4-mapped IPv6 addresses are normalized (e.g. `::ffff:192.0.2.2` → `192.0.2.2`);
+  IPv6 zone identifiers are rejected.
+- Run Uvicorn with **`--no-proxy-headers`** (as in `backend/run.py` and the E2E
+  harness) so Uvicorn does not rewrite `request.client` from XFF; the application then
+  owns proxy trust in one place (`TRUSTED_PROXIES`). If Uvicorn proxy headers are used
+  instead, keep `TRUSTED_PROXIES` empty and set Uvicorn's `forwarded_allow_ips` to the
+  real proxy CIDR — overlapping the two independent trust sets would re-parse a
+  user-controlled hop. Regression coverage is in `backend/tests/test_rate_limit.py`
+  (`test_spoofed_xff_is_ignored_for_untrusted_peer`, `test_xff_used_only_for_trusted_proxy`,
+  `test_forwarded_chain`, `test_uvicorn_proxy_headers_and_app_trust_set_must_agree`).
+
 ### Transport/security headers
 - CORS restricted to configured origins (no wildcard); credentials enabled for allowed origins only.
 - Security headers added by backend middleware: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` (camera self), `COOP`, `CORP`, `Cache-Control: no-store`; HSTS when request is HTTPS.
@@ -40,8 +61,27 @@
 - Debug defaults to false in settings; production should set `DEBUG=false`.
 
 ### Dependency/security checks performed
-- `pip-audit -r backend/requirements.txt --progress-spinner off`: no known vulnerabilities (final Step 5 run).
-- `npm audit --audit-level=low`: 0 vulnerabilities (final Step 5 run).
+- `pip-audit -r backend/requirements.txt` (Python 3.12 env): **No known vulnerabilities found**.
+- `npm audit --omit=dev`: **0 vulnerabilities**.
+
+### Security verification (current run, isolated loopback only)
+- Rate-limit unit regressions: **24 passed** in `backend/tests/test_rate_limit.py`
+  under Python 3.12 — spoofed XFF ignored, trusted-proxy chain (right-to-left,
+  first-untrusted hop), malformed/scoped/IPv4-mapped addresses, multi-hop chains,
+  invalid config rejection, legitimate requests, HTTP 429, expiry and concurrency.
+- Uvicorn interaction: the app runs with `--no-proxy-headers`; a regression verifies
+  that Uvicorn's normalized peer (first untrusted hop from the right) is returned
+  verbatim and the spoofable leftmost hop is never re-parsed.
+- Real-browser cross-origin/header/XSS/IDOR checks: `frontend/e2e/workflows.mjs`
+  passed **13/13** against separate loopback frontend and API origins — CORS
+  allow-origin, `Cache-Control: no-store`, `X-Frame-Options: DENY`,
+  `Permissions-Policy: camera=(self)`, CSP (`script-src 'self'`), stored `<img
+  src=x onerror=…>` review rendered as inert text, ticket/receipt/payment IDOR
+  denials, untrusted XFF cannot reset the live limiter, no unexpected browser or
+  network errors.
+- Refresh/session flows (logout, silent refresh, stale-refresh rejection) passed in
+  the authenticated (87/87) and email (32/32) browser suites.
+- No real SMTP, Neon database, payment gateway, or production secrets were used.
 
 ## Residual risks / manual decisions
 

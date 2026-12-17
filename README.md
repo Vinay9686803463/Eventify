@@ -154,6 +154,32 @@ Frontend: <http://localhost:5173> · API docs (Swagger): <http://127.0.0.1:8000/
 
 Backend tests use isolated SQLite and a temporary Unix-socket PostgreSQL cluster for concurrency checks (PostgreSQL 18 binaries required). Pytest overrides the database and mail settings before importing the application. SMTP is disabled or mocked. See [email browser tests](docs/EMAIL_SETUP.md#isolated-browser-test) for Playwright setup.
 
+#### Complete reusable browser harness
+
+`scripts/e2e_harness.py` boots its own disposable Unix-socket PostgreSQL cluster,
+applies and checks Alembic migrations, seeds a template database through the real
+application services, builds the frontend, then runs each suite against an
+**independent clone** of that template so no suite can contaminate another. It
+never reads the configured `DATABASE_URL` and never sends real email.
+
+```bash
+# Every browser suite (the full release gate):
+python3 scripts/e2e_harness.py --all
+
+# Explicit suite list (equivalent to --all today):
+python3 scripts/e2e_harness.py \
+  --suite browser-smoke --suite authenticated --suite email \
+  --suite responsive --suite scanner --suite interactions \
+  --suite ui-light --suite ui-dark --suite affected --suite axe \
+  --suite workflows --suite performance
+```
+
+Available suites: `browser-smoke`, `authenticated`, `email`, `responsive`,
+`scanner`, `interactions`, `ui-light`, `ui-dark`, `affected`, `axe`, `workflows`,
+`performance`. Set `E2E_CHROMIUM_PATH` if Chromium is not on `PATH`. Private logs
+and screenshots are printed at the start of each run and kept under
+`/tmp/eventify-results-*`; no real credentials, tokens or emails are stored there.
+
 ## Security features
 
 - Argon2id password hashing (legacy hashes still verify); JWT access (30 min) / refresh (7 d) tokens with type separation and `jti`
@@ -191,6 +217,14 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production-safe checklist, 
 ## Screenshots
 
 Screenshots captured during authenticated browser testing live in [`docs/screenshots/`](docs/screenshots/): homepage (desktop + mobile), explore, event details, checkout, booking confirmation, and the attendee/organizer/admin dashboards. (Test data only — no real credentials or usable QR tokens are shown.)
+
+## Final verification (17 December 2026, isolated local run)
+
+- Python 3.12.16: backend compile PASS, **187 passed**, 0 failed, 0 skipped, 1 warning (TestClient deprecation). Ruff lint + format clean repo-wide; ESLint, Oxlint and production build PASS; pip/npm audits clean.
+- Browser harness `--all`: smoke 8/8, authenticated 87/87, mocked email 32/32, responsive 18/18, scanner 6/6, interactions 28 scans/0 failures, light 258/0, dark 258/0, affected 62/0, axe 9/0, security workflows 13/13.
+- Runtime (loopback): API medians 3–21 ms (p95 ≤ 61 ms); dashboard UI loads ~0.92–0.94 s median; zero duplicate API requests on tracked flows.
+- Rate-limit/XFF security: 24 unit regressions plus real-browser cross-origin, CORS, header, XSS and IDOR checks passed.
+- No Neon access, real email, payment, secret rotation or deploy in the verification pass. The Step 5 work was committed and pushed as `410e1fd` by another process; GitHub Actions CI run `50064775212` completed **success** on that exact SHA (backend + frontend). Historical physical-QR and real-Gmail evidence is preserved in `docs/WEBSITE_AUDIT.md`.
 
 ## Known limitations
 

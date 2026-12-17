@@ -7,9 +7,9 @@ This document describes a safe, no-cost/low-cost deployment path for Eventify **
 | Component | Recommended option | Why |
 |---|---|---|
 | Frontend | Vercel (free tier) | Native Vite/React static hosting, HTTPS, SPA rewrites, simple env vars |
-| Backend | Render Web Service (free tier) or Railway/Fly.io equivalent | Python/FastAPI support, HTTPS, env vars, health checks; Render free tier sleeps when idle |
+| Backend | Render paid web service, Railway, Fly.io, or equivalent Python host | Python/FastAPI support, HTTPS, env vars, health checks. Render free web services also sleep when idle. |
 | Database | Existing Neon PostgreSQL | Already used by project; do not create new DB/reset data |
-| Email | Existing Gmail SMTP (App Password) | Already verified; requires env vars only |
+| Email | Existing Gmail SMTP (App Password) **only on a host that allows outbound SMTP** | Gmail SMTP was verified locally, but Render free web services block outbound ports 25/465/587. Use a paid/SMTP-capable host or an approved HTTPS email API provider before enabling mail in production. |
 | QR scanning | Frontend HTTPS origin | Browser camera requires secure context (HTTPS/localhost) |
 
 Alternatives considered (document only): Netlify (frontend), Cloudflare Pages (frontend), Fly.io (backend), a small VM with Nginx+Uvicorn. Choose based on team access/cost; avoid paid services unless approved.
@@ -23,7 +23,7 @@ Alternatives considered (document only): Netlify (frontend), Cloudflare Pages (f
 - [ ] Set strong existing/managed secrets via host secret manager (never commit). Do not regenerate unless intentionally rotating with a plan.
 - [ ] Set `FRONTEND_URL`/`FRONTEND_BASE_URL` to the real HTTPS frontend origin.
 - [ ] Set `CORS_ORIGINS` to deployed frontend origin(s) only.
-- [ ] Configure SMTP env vars; keep `EMAIL_PROVIDER=none` until ready.
+- [ ] Configure SMTP env vars only on an SMTP-capable host; keep `EMAIL_PROVIDER=none` until the host/network path is verified. Render free web services cannot reach Gmail SMTP ports 25/465/587.
 - [ ] Verify `/api/v1/health` and `/api/v1/health/ready`.
 - [ ] Confirm camera works on HTTPS origin.
 
@@ -47,7 +47,9 @@ Recommended:
 ### Frontend
 - `VITE_API_BASE_URL=https://<your-backend-domain>/api/v1`
 
-## Backend deployment (Render example)
+## Backend deployment (Render/Railway/Fly.io example)
+
+> SMTP note: do not use Render free web services for Gmail SMTP. Render's free tier blocks outbound traffic to ports 25, 465 and 587 (Render changelog, 2025-09-16). If SMTP is required, use a paid/SMTP-capable host or switch to an HTTPS email API.
 
 **Build command**
 ```bash
@@ -126,3 +128,47 @@ SPA rewrites are configured in `frontend/vercel.json`:
 - Admin login + dashboard.
 - Password reset email link points to HTTPS frontend and works.
 - No console CORS/mixed-content errors.
+
+## Rate-limit trust behind a reverse proxy
+
+Client-supplied `X-Forwarded-For` is **not trusted by default**. If the backend
+is behind a reverse proxy that needs forwarded client IPs for rate limiting,
+either:
+
+1. **Recommended:** keep Uvicorn's `--no-proxy-headers` (already in `backend/run.py`)
+   and set `TRUSTED_PROXIES` to the proxy IP/CIDR only. The app then walks XFF
+   right-to-left and stops at the first untrusted hop.
+2. If Uvicorn proxy headers are enabled instead, keep `TRUSTED_PROXIES` empty and
+   set Uvicorn's `forwarded_allow_ips` to the real proxy CIDR. Do not configure
+   both trust sets to overlap, or a spoofable leftmost hop can be re-parsed.
+
+Never set `TRUSTED_PROXIES` to `0.0.0.0/0`, `::/0` or `*`. In-process rate limits
+are per worker; use a shared store before scaling to multiple workers.
+
+## Current local release-gate result (17 December 2026)
+
+`python3 scripts/e2e_harness.py --all` is the reproducible local gate (disposable
+Unix-socket PostgreSQL, real migrations, cloned DB per suite, no Neon, no real
+SMTP). Latest local run:
+- Python 3.12 (`/tmp/eventify-py312/bin/python`) compileall + **187 passed**,
+  1 warning (Starlette httpx testclient deprecation), **76/76** OpenAPI operations
+  with a 2xx success in pytest coverage.
+- Ruff check/format clean; ESLint+Oxlint clean; production build clean.
+- Browser suites: smoke 8/8, authenticated 87/87, email 32/32, responsive PASS
+  (all responsive + axe checks), scanner PASS (all responsive + axe checks),
+  interactions PASS (28 axe scans, 0 failures; light/dark keyboard/navigation/state
+  assertions completed), ui-light 258 views/258 axe scans/0 failures, ui-dark
+  258 views/258 axe scans/0 failures, affected 62 views/62 axe scans/0 failures,
+  axe 9 scans/0 violations, workflows 13/13, performance completed.
+- A first `--all` run exposed a race in the interactions suite's "today" filter
+  assertion (checked titles before filtered cards rendered); the assertion was
+  fixed to wait for the filtered result count/title, and `--suite interactions`
+  passed after the fix.
+- Security/dependency: 24 rate-limit regressions passed; `pip_audit` reported no
+  known vulnerabilities; `npm audit --audit-level=low` reported 0 vulnerabilities.
+- Commit `410e1fd` (61 files) was pushed to `origin/main` by another process;
+  GitHub Actions CI run 50064775212 for that commit completed **success**
+  (backend + frontend). I did not push or deploy.
+- Not performed/externally blocked: hosted HTTPS/CORS smoke, real SMTP send from a
+  deployed host, Neon backup/restore drill on production, real device camera QA,
+  screen-reader/manual device QA. Render free SMTP is blocked by provider policy.
