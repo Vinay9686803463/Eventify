@@ -1,4 +1,4 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
 from app.core.api_responses import (
     CONFLICT,
@@ -10,6 +10,7 @@ from app.core.api_responses import (
     merge,
 )
 from app.core.dependencies import AdminUser, DatabaseSession, OptionalUser
+from app.core.rate_limit import rate_limit_api
 from app.models.user import UserRole
 from app.schemas.venue import VenueCreate, VenueResponse, VenueUpdate
 from app.services import venue_service
@@ -66,6 +67,7 @@ def get_venue(
     response_model=VenueResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create a venue",
+    dependencies=[Depends(rate_limit_api)],
     description="Administrators manage the venue catalogue.",
     responses=merge(
         UNAUTHORIZED,
@@ -87,6 +89,7 @@ def create_venue(
     "/{venue_id}",
     response_model=VenueResponse,
     summary="Update a venue",
+    dependencies=[Depends(rate_limit_api)],
     responses=merge(
         UNAUTHORIZED,
         FORBIDDEN,
@@ -109,6 +112,7 @@ def update_venue(
     "/{venue_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete or deactivate a venue",
+    dependencies=[Depends(rate_limit_api)],
     description=(
         "Unused venues are deleted. Venues referenced by events are "
         "deactivated so historical events keep their venue."

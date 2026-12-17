@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import re
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 from pydantic import (
     AwareDatetime,
@@ -63,6 +66,20 @@ class EventFilters(BaseModel):
         return self
 
 
+def _web_url(value: str) -> str:
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.port == 0
+        or "\\" in value
+        or any(ch.isspace() or not ch.isprintable() for ch in value)
+    ):
+        raise ValueError("Use an absolute HTTP(S) URL without credentials")
+    return value
+
+
 def _validate_image_url(value: str | None) -> str | None:
     """Allow only absolute http(s) URLs or root-relative app asset paths."""
     if value is None:
@@ -70,13 +87,11 @@ def _validate_image_url(value: str | None) -> str | None:
     cleaned = value.strip()
     if not cleaned:
         return None
-    if any(ch.isspace() for ch in cleaned):
+    if "\\" in cleaned or any(ch.isspace() or not ch.isprintable() for ch in cleaned):
         raise ValueError("Image URL must not contain whitespace")
-    if cleaned.startswith(("/", "http://", "https://")) and not cleaned.startswith(
-        "//"
-    ):
+    if cleaned.startswith("/") and not cleaned.startswith("//"):
         return cleaned
-    raise ValueError("Image URL must start with http://, https://, or /")
+    return _web_url(cleaned)
 
 
 class EventCreate(BaseModel):
@@ -97,7 +112,7 @@ class EventCreate(BaseModel):
     ticket_price: Decimal = Field(
         default=Decimal("0.00"),
         ge=0,
-        max_digits=12,
+        max_digits=10,
         decimal_places=2,
     )
     currency: str = Field(default="INR", min_length=3, max_length=3)
@@ -113,6 +128,11 @@ class EventCreate(BaseModel):
             raise ValueError("Currency must be a three-letter ISO code")
 
         return value
+
+    @field_validator("online_meeting_url")
+    @classmethod
+    def validate_meeting_url(cls, value: str | None) -> str | None:
+        return _web_url(value) if value else None
 
     @field_validator("banner_url")
     @classmethod
@@ -178,13 +198,18 @@ class EventUpdate(BaseModel):
     ticket_price: Decimal | None = Field(
         default=None,
         ge=0,
-        max_digits=12,
+        max_digits=10,
         decimal_places=2,
     )
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     category_id: int | None = Field(default=None, gt=0)
     venue_id: int | None = Field(default=None, gt=0)
     is_featured: bool | None = None
+
+    @field_validator("online_meeting_url")
+    @classmethod
+    def validate_meeting_url(cls, value: str | None) -> str | None:
+        return _web_url(value) if value else None
 
     @field_validator("banner_url")
     @classmethod

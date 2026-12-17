@@ -164,6 +164,7 @@ def test_category_and_venue_crud_and_role_enforcement(client, db_session):
     )
     assert updated.status_code == 200
     assert updated.json()["description"] == "Updated"
+    assert client.get(f"/api/v1/categories/{created['id']}").json() == updated.json()
 
     venue = _create_venue(client, admin)
     duplicate_venue = client.post(
@@ -178,6 +179,16 @@ def test_category_and_venue_crud_and_role_enforcement(client, db_session):
         headers=admin,
     )
     assert duplicate_venue.status_code == 409
+    path = f"/api/v1/venues/{venue['id']}"
+    change = {"capacity": 350, "city": "Pune", "is_active": False}
+    for headers in (organizer, attendee):
+        assert client.patch(path, json=change, headers=headers).status_code == 403
+    saved = client.patch(path, json=change, headers=admin)
+    assert saved.status_code == 200
+    assert change.items() <= saved.json().items()
+    assert client.get(path).status_code == 404
+    assert client.get(path, headers=admin).json() == saved.json()
+    assert client.patch(path, json={"is_active": True}, headers=admin).is_success
 
     assert (
         client.delete(
@@ -230,6 +241,13 @@ def test_organizer_draft_is_private_until_published(client, db_session):
     assert owner_list.json()["total"] == 1
 
     assert client.get(f"/api/v1/events/{event['id']}").status_code == 404
+    for suffix in ("reviews", "reviews/summary", "availability"):
+        assert client.get(f"/api/v1/events/{event['id']}/{suffix}").status_code == 404
+    assert (
+        client.post(f"/api/v1/favorites/{event['id']}", headers=attendee).status_code
+        == 404
+    )
+    assert not client.get("/api/v1/favorites/me", headers=attendee).json()
     assert (
         client.get(
             f"/api/v1/events/{event['id']}",
@@ -583,6 +601,18 @@ def test_event_validation_and_business_rules(client, db_session):
         event_type="online",
     )
     online_without_url.pop("online_meeting_url", None)
+    for invalid_url in (
+        "javascript:alert(1)",
+        "https://name:secret@host.example/meeting",
+        "/\\other.example",
+        "https://",
+    ):
+        bad = client.post(
+            "/api/v1/events",
+            json={**online_without_url, "online_meeting_url": invalid_url},
+            headers=organizer,
+        )
+        assert bad.status_code == 422 and invalid_url not in bad.text
     assert (
         client.post(
             "/api/v1/events",

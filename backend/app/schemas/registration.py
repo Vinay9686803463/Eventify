@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field
+from pydantic import AliasPath, AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.models.registration import RegistrationStatus
 from app.models.ticket import TicketStatus
@@ -10,14 +12,16 @@ from app.models.waitlist import WaitlistStatus
 
 
 class TicketTypeBase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=500)
-    price: Decimal = Field(default=Decimal("0.00"), ge=0)
+    price: Decimal = Field(
+        default=Decimal("0.00"), ge=0, max_digits=10, decimal_places=2
+    )
     quantity: int = Field(gt=0, le=100000)
-    sales_start: datetime | None = None
-    sales_end: datetime | None = None
+    sales_start: AwareDatetime | None = None
+    sales_end: AwareDatetime | None = None
     is_active: bool = True
 
 
@@ -26,14 +30,14 @@ class TicketTypeCreate(TicketTypeBase):
 
 
 class TicketTypeUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=500)
-    price: Decimal | None = Field(default=None, ge=0)
+    price: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
     quantity: int | None = Field(default=None, gt=0, le=100000)
-    sales_start: datetime | None = None
-    sales_end: datetime | None = None
+    sales_start: AwareDatetime | None = None
+    sales_end: AwareDatetime | None = None
     is_active: bool | None = None
 
 
@@ -46,6 +50,7 @@ class TicketTypeResponse(BaseModel):
     description: str | None
     price: Decimal
     quantity: int
+    remaining: int | None = None
     sales_start: datetime | None
     sales_end: datetime | None
     is_active: bool
@@ -56,8 +61,8 @@ class TicketTypeResponse(BaseModel):
 class RegistrationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ticket_type_id: int | None = None
-    quantity: int = Field(default=1, ge=1, le=20)
+    ticket_type_id: int | None = Field(default=None, gt=0, strict=True)
+    quantity: int = Field(default=1, ge=1, le=20, strict=True)
 
 
 class DemoPaymentRequest(BaseModel):
@@ -132,6 +137,8 @@ class AvailabilityResponse(BaseModel):
     registration_open_at: datetime | None
     registration_close_at: datetime | None
     waitlist_enabled: bool
+    on_waitlist: bool = False
+    requires_ticket_type: bool
 
 
 class WaitlistResponse(BaseModel):

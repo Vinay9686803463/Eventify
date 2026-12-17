@@ -5,10 +5,12 @@ them; it never writes or logs their values.
 """
 
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.utils.email import mailbox
@@ -36,6 +38,9 @@ class Settings(BaseSettings):
     app_name: str = Field(default="Eventify API", alias="APP_NAME")
     app_version: str = Field(default="1.0.0", alias="APP_VERSION")
     debug: bool = Field(default=False, alias="DEBUG")
+    app_env: Literal["development", "test", "production"] = Field(
+        default="development", alias="APP_ENV"
+    )
 
     database_url: str = Field(alias="DATABASE_URL", repr=False)
     eventify_jwt_secret: str = Field(
@@ -44,7 +49,9 @@ class Settings(BaseSettings):
         repr=False,
     )
 
-    jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = Field(
+        default="HS256", alias="JWT_ALGORITHM"
+    )
     access_token_expire_minutes: int = Field(
         default=30,
         ge=1,
@@ -111,6 +118,7 @@ class Settings(BaseSettings):
     )
     frontend_base_url: str | None = Field(default=None, alias="FRONTEND_BASE_URL")
     cors_origins_raw: str = Field(default="", alias="CORS_ORIGINS")
+    trusted_proxies_raw: str = Field(default="", alias="TRUSTED_PROXIES")
 
     # In-process rate limiting foundation. For multiple workers this should
     # be replaced by a shared store (for example Redis).
@@ -157,6 +165,22 @@ class Settings(BaseSettings):
 
         return value
 
+    @field_validator("trusted_proxies_raw")
+    @classmethod
+    def validate_proxies(cls, value: str) -> str:
+        for item in value.split(","):
+            if item.strip() and ip_network(item.strip()).prefixlen == 0:
+                raise ValueError("TRUSTED_PROXIES cannot trust the entire internet")
+        return value
+
+    @field_validator("cors_origins_raw")
+    @classmethod
+    def validate_cors(cls, value: str, info) -> str:
+        for item in value.split(","):
+            if item.strip():
+                cls.validate_frontend_url(item, info)
+        return value
+
     @field_validator("frontend_url", "frontend_base_url")
     @classmethod
     def validate_frontend_url(cls, value: str | None, info) -> str | None:
@@ -189,6 +213,40 @@ class Settings(BaseSettings):
         if normalized not in ("none", "smtp"):
             raise ValueError("EMAIL_PROVIDER must be 'none' or 'smtp'")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_production(self):
+        if self.app_env != "production":
+            return self
+        if (
+            self.debug
+            or not self.auth_rate_limit_enabled
+            or not self.api_rate_limit_enabled
+        ):
+            raise ValueError("Production requires DEBUG=false and both rate limits")
+        for origin in self.cors_origins:
+            parsed = urlsplit(origin)
+            if parsed.scheme != "https" or parsed.hostname in {
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            }:
+                raise ValueError("Use deployed HTTPS browser origins in production")
+        url = urlsplit(self.database_url)
+        modes = parse_qs(url.query, keep_blank_values=True).get("sslmode", [])
+        if (
+            url.scheme != "postgresql+psycopg"
+            or not url.hostname
+            or len(modes) != 1
+            or modes[0] not in {"require", "verify-ca", "verify-full"}
+        ):
+            raise ValueError("Production requires PostgreSQL with TLS")
+        if self.qr_signing_secret and (
+            len(self.qr_signing_secret) < 32
+            or self.qr_signing_secret == self.eventify_jwt_secret
+        ):
+            raise ValueError("Use a distinct, strong QR key or the derived key")
+        return self
 
     @property
     def resolved_frontend_url(self) -> str:
@@ -258,6 +316,14 @@ class Settings(BaseSettings):
     @property
     def email_configured(self) -> bool:
         return self.email_provider == "smtp" and not self.email_configuration_errors()
+
+    @property
+    def trusted_proxies(self) -> list[IPv4Network | IPv6Network]:
+        return [
+            ip_network(item.strip())
+            for item in self.trusted_proxies_raw.split(",")
+            if item.strip()
+        ]
 
     @property
     def cors_origins(self) -> list[str]:

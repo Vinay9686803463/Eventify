@@ -427,8 +427,8 @@ export default function HomePage() {
               <p className="cta-text">Create, manage and promote your events with Eventify. Reach the right audience and handle registrations with ease.</p>
             </div>
             <div className="cta-actions">
-              <Link to={user ? '/organizer?section=create' : '/register'} className="btn btn-white" style={{ padding: '14px 28px', fontSize: 16 }}>
-                Create an Event <ArrowRight size={18} />
+              <Link to={!user ? '/register' : user.role === 'attendee' ? '/explore' : '/organizer?section=create'} className="btn btn-white" style={{ padding: '14px 28px', fontSize: 16 }}>
+                {user?.role === 'attendee' ? 'Explore Events' : 'Create an Event'} <ArrowRight size={18} />
               </Link>
             </div>
           </div>

@@ -25,6 +25,7 @@ def _resolve_ipv4(host: str, port: int) -> str | None:
 def _engine_options(database_url: str) -> dict:
     options: dict = {
         "pool_pre_ping": True,
+        "hide_parameters": True,
         # Recycle before Neon/serverless idle disconnects; keep modest.
         "pool_recycle": 300,
     }
@@ -70,7 +71,7 @@ if settings.database_url.startswith("postgresql"):
         return None to let the driver use its normal resolution.
         """
         host = cparams.get("host")
-        if not host or cparams.get("hostaddr"):
+        if not host or host.startswith("/") or cparams.get("hostaddr"):
             return None
         # cparams may carry port as int or string
         try:

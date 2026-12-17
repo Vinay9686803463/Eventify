@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -11,13 +13,13 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
+from sqlalchemy import event as orm_event
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.core.security import hash_password, verify_password
-from app.db.base import Base
 from app.db.session import get_db
 from app.models.category import Category
 from app.models.event import Event, EventStatus
@@ -35,78 +37,175 @@ from app.services import (
 )
 from main import app
 
-PG_BIN = Path("/usr/lib/postgresql/18/bin")
 
-
-def _init_temp_postgres() -> tuple[str, Path, subprocess.Popen]:
-    tmp = Path(tempfile.mkdtemp(prefix="eventify-pg-"))
-    data = tmp / "data"
-    initdb = subprocess.run(
-        [str(PG_BIN / "initdb"), "-D", str(data), "--auth=trust", "-U", "postgres"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if initdb.returncode != 0:
-        pytest.skip(f"initdb unavailable: {initdb.stderr[:200]}")
-
-    port = 55433
-    proc = subprocess.Popen(
-        [
-            str(PG_BIN / "postgres"),
-            "-D",
-            str(data),
-            "-k",
-            str(tmp),
-            "-p",
-            str(port),
-            "-h",
-            "",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    for _ in range(50):
-        try:
-            with psycopg.connect(
-                host=str(tmp), port=port, user="postgres", dbname="postgres"
-            ) as conn:
-                conn.execute("SELECT 1")
-            break
-        except Exception:
-            if proc.poll() is not None:
-                out = proc.stdout.read() if proc.stdout else ""
-                pytest.skip(f"temp postgres failed to start: {out[:200]}")
-            __import__("time").sleep(0.2)
-    else:
-        proc.terminate()
-        pytest.skip("temp postgres did not become ready")
-
-    url = f"postgresql+psycopg://postgres@/{'postgres'}?host={tmp}&port={port}"
-    # SQLAlchemy URL with unix socket
-    url = f"postgresql+psycopg://postgres@localhost/postgres?host={tmp}&port={port}"
-    return url, tmp, proc
+@pytest.fixture(scope="module")
+def clean_pg_environment():
+    with pytest.MonkeyPatch.context() as isolated:
+        for name in list(os.environ):
+            if name.startswith("PG"):
+                isolated.delenv(name)
+        yield
 
 
 @pytest.fixture(scope="module")
-def pg_env():
-    if not (PG_BIN / "initdb").exists():
-        pytest.skip("PostgreSQL binaries not available")
-    url, tmp, proc = _init_temp_postgres()
+def pg_cluster(clean_pg_environment):
+    """Require real PostgreSQL, including on CI. A private socket isolates the port."""
+    pg = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
+    with tempfile.TemporaryDirectory(prefix="eventify-pg-") as directory:
+        tmp = Path(directory)
+        data = tmp / "data"
+        subprocess.run(
+            [
+                pg / "initdb",
+                "-D",
+                data,
+                "-A",
+                "trust",
+                "-U",
+                "postgres",
+                "--no-locale",
+                "-E",
+                "UTF8",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        with (data / "postgresql.conf").open("a") as config:
+            config.write(
+                f"\nlisten_addresses=''\nunix_socket_directories='{tmp}'\nport=55433\n"
+            )
+        ctl = [pg / "pg_ctl", "-D", data, "-w"]
+        try:
+            subprocess.run([*ctl, "-l", tmp / "pg.log", "start"], check=True)
+            assert (tmp / ".s.PGSQL.55433").is_socket()
+            _migrate(tmp, "postgres", "upgrade", "head")
+            yield pg, tmp
+        finally:
+            if (data / "postmaster.pid").exists():
+                subprocess.run([*ctl, "-m", "fast", "stop"], check=True)
+
+
+def _migrate(tmp, name, *operation):
+    url = f"postgresql+psycopg://postgres@/{name}?host={tmp}&port=55433"
+    subprocess.run(
+        [sys.executable, "-m", "alembic", *operation],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "DATABASE_URL": url, "PGHOSTADDR": ""},
+        check=True,
+    )
+    return url
+
+
+@pytest.fixture()
+def pg_env(pg_cluster):
+    # Do not let a successful transaction in one race pre-seed another.
+    pg, tmp = pg_cluster
+    args = ["-h", tmp, "-p", "55433", "-U", "postgres"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    subprocess.run(
+        [pg / "createdb", *args, "-T", "postgres", "scenario"], env=env, check=True
+    )
+    url = f"postgresql+psycopg://postgres@/scenario?host={tmp}&port=55433"
     engine = create_engine(url, pool_pre_ping=True)
-    Base.metadata.create_all(engine)
-    SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
-        yield engine, SessionLocal
+        yield engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     finally:
         engine.dispose()
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-        subprocess.run(["rm", "-rf", str(tmp)], check=False)
+        subprocess.run([pg / "dropdb", *args, "scenario"], env=env, check=True)
+
+
+def test_upgrade_existing_users_and_restore_backup(pg_cluster):
+    pg, tmp = pg_cluster
+    args = ["-h", tmp, "-p", "55433", "-U", "postgres"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    for name in ("previous", "restored"):
+        subprocess.run([pg / "createdb", *args, name], env=env, check=True)
+    _migrate(tmp, "previous", "upgrade", "d1e2f3a4b5c6")
+
+    def connect(name):
+        return psycopg.connect(
+            host=str(tmp), port=55433, user="postgres", dbname=name, hostaddr=""
+        )
+
+    with connect("previous") as db:
+        db.execute(
+            "INSERT INTO users(full_name, email, password_hash, role) "
+            "VALUES ('Existing', 'prior@example.com', 'sentinel', 'organizer')"
+        )
+    _migrate(tmp, "previous", "upgrade", "head")
+    _migrate(tmp, "previous", "check")
+    dump = tmp / "test.dump"
+    subprocess.run(
+        [pg / "pg_dump", *args, "-Fc", "-f", dump, "previous"], env=env, check=True
+    )
+    subprocess.run(
+        [pg / "pg_restore", *args, "--exit-on-error", "-d", "restored", dump],
+        env=env,
+        check=True,
+    )
+    for name in ("previous", "restored"):
+        with connect(name) as db:
+            assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
+                ("f1a2b3c4d5e6",)
+            ]
+            assert db.execute(
+                "SELECT role, password_hash, is_active, email_verified, "
+                "email_verified_at "
+                "FROM users WHERE email='prior@example.com'"
+            ).fetchall() == [("organizer", "sentinel", True, False, None)]
+
+
+def test_review_listing_does_not_query_per_author(pg_env):
+    from app.models.review import Review
+    from tests.test_registrations import (
+        _create_published_event,
+        _make_organizer,
+    )
+
+    engine, session = pg_env
+    with session() as db:
+        host = _make_organizer(db, "host-reviews@example.com")
+        event = _create_published_event(db, host.id, capacity=30)
+        for idx in range(30):
+            user = User(
+                full_name=f"Reviewer {idx}",
+                email=f"review-{idx}@example.com",
+                password_hash=host.password_hash,
+            )
+            db.add(user)
+            db.flush()
+            registration_service.register_for_event(
+                db,
+                user=user,
+                event_id=event.id,
+                data=RegistrationCreate(),
+            )
+            db.add(Review(user_id=user.id, event_id=event.id, rating=5))
+        db.commit()
+
+    def override():
+        with session() as db:
+            yield db
+
+    statements = []
+
+    def count(_conn, _cursor, statement, *_):
+        if statement.startswith("SELECT"):
+            statements.append(statement)
+
+    app.dependency_overrides[get_db] = override
+    orm_event.listen(engine, "before_cursor_execute", count)
+    try:
+        with TestClient(app) as client:
+            response = client.get(f"/api/v1/events/{event.id}/reviews")
+            assert response.status_code == 200
+            assert {r["user_name"] for r in response.json()} == {
+                f"Reviewer {idx}" for idx in range(30)
+            }
+            assert len(statements) <= 2
+    finally:
+        orm_event.remove(engine, "before_cursor_execute", count)
+        app.dependency_overrides.clear()
 
 
 def _seed(SessionLocal):
@@ -238,6 +337,38 @@ def test_concurrent_registrations_do_not_oversell(pg_env):
         assert len(regs) == 5
     finally:
         db.close()
+
+
+def test_concurrent_favorites_are_idempotent(pg_env):
+    from app.models.favorite import Favorite
+    from app.services import user_features_service
+    from tests.test_registrations import _create_published_event, _make_organizer
+
+    _, session = pg_env
+    with session() as db:
+        host = _make_organizer(db)
+        event = _create_published_event(db, host.id)
+        user = User(
+            full_name="Reader",
+            email="reader@example.com",
+            password_hash=host.password_hash,
+        )
+        db.add(user)
+        db.commit()
+    barrier = Barrier(4, timeout=10)
+
+    def save(_):
+        with session() as db:
+            reader = db.get(User, user.id)
+            barrier.wait()
+            return user_features_service.add_favorite(
+                db, user=reader, event_id=event.id
+            )["id"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(save, range(4)))
+    with session() as db:
+        assert ids == [db.scalars(select(Favorite.id)).one()] * 4
 
 
 def test_only_one_concurrent_reset_can_redeem_the_same_link(pg_env):

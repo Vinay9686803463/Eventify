@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
+    env:
+      APP_ENV: test
+      DATABASE_URL: "sqlite+pysqlite:///:memory:"
+      EMAIL_PROVIDER: none
+      DEBUG: 'false'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,18 +26,22 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install -r backend/requirements.txt
+          python -m pip check
+      - name: Install PostgreSQL server and backup tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql postgresql-client libpq-dev
+          "$(pg_config --bindir)/initdb" --version
+      - name: Compile backend and scripts
+        run: python -m compileall -q backend/app backend/migrations backend/tests backend/scripts backend/*.py scripts
       - name: Ruff lint
         run: python -m ruff check .
       - name: Ruff format check
         run: python -m ruff format --check .
-      - name: Pytest
-        env:
-          DATABASE_URL: sqlite:///./ci-test.db
-          EVENTIFY_JWT_SECRET: ci-test-secret-ci-test-secret-ci-test-123456
-          EMAIL_PROVIDER: none
-          DEBUG: 'false'
-        run: python -m pytest -q
+      - name: Pytest, API coverage, migrations and PostgreSQL races
+        working-directory: backend
+        run: python -m pytest -q --api-coverage
 
   frontend:
     runs-on: ubuntu-latest
@@ -54,5 +63,6 @@ jobs:
         run: npm run lint:ox
       - name: Build
         env:
-          VITE_API_BASE_URL: http://127.0.0.1:8000/api/v1
+          VERCEL: '1'
+          VITE_API_BASE_URL: https://api.example.com/api/v1
         run: npm run build

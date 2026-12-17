@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from secrets import token_hex
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -15,6 +15,7 @@ from app.models.registration import Registration, RegistrationStatus, TicketType
 from app.models.ticket import Ticket, TicketStatus
 from app.models.user import User, UserRole
 from app.models.waitlist import WaitlistEntry, WaitlistStatus
+from app.services.common import commit
 
 PAID_RESERVATION_MINUTES = 15
 logger = logging.getLogger(__name__)
@@ -98,11 +99,70 @@ def _active_registration_for_user(
     )
 
 
-def _notify_waitlist_promotion(
-    *, user_id: int, event_id: int, registration_id: int
-) -> None:
-    # Hook for future email/push notification integration.
-    return None
+def list_event_waitlist(db: Session, *, event: Event, actor: User):
+    _assert_can_manage_event(event, actor)
+    return db.scalars(
+        select(WaitlistEntry)
+        .where(WaitlistEntry.event_id == event.id)
+        .order_by(WaitlistEntry.joined_at, WaitlistEntry.id)
+    ).all()
+
+
+def _notify_waitlist(db, entry, event, message, *, choose=False):
+    """Persist the notice with the booking; send only after a successful commit."""
+    from app.services import email_service
+    from app.services.user_features_service import create_notification
+
+    create_notification(
+        db,
+        user_id=entry.user_id,
+        type="waitlist_update",
+        title="Waitlist update",
+        message=f"{event.title}: {message}",
+    )
+    if email_service.is_configured():
+        db.info.setdefault("waitlist_mail", []).append(
+            (
+                db.get_transaction(),
+                entry.user_id,
+                event.title,
+                event.id,
+                message,
+                choose,
+            )
+        )
+
+
+def commit_inventory(
+    db: Session, *, conflict_message="Inventory changed; please retry"
+):
+    from app.services import email_service
+
+    pending = db.info.pop("waitlist_mail", [])
+    current = db.get_transaction()
+    recipients = {item[1] for item in pending if item[0] is current}
+    users = {}
+    if recipients:
+        rows = db.execute(
+            select(User.id, User.email, User.full_name).where(User.id.in_(recipients))
+        )
+        users = {row.id: row for row in rows}
+    commit(db, conflict_message=conflict_message)
+    for transaction, user_id, title, event_id, message, choose in pending:
+        if transaction is not current:
+            continue
+        try:
+            user = users.get(user_id)
+            if user:
+                email_service.send_waitlist_email(
+                    user=user,
+                    title=title,
+                    event_id=event_id,
+                    message=message,
+                    choose=choose,
+                )
+        except Exception:
+            logger.warning("Could not prepare waitlist email")
 
 
 def promote_waitlist(db: Session, *, event_id: int) -> int:
@@ -127,32 +187,48 @@ def promote_waitlist(db: Session, *, event_id: int) -> int:
     entries = list(
         db.scalars(
             select(WaitlistEntry)
+            .join(User, User.id == WaitlistEntry.user_id)
             .where(
+                User.is_active.is_(True),
                 WaitlistEntry.event_id == event_id,
                 WaitlistEntry.status == WaitlistStatus.WAITING.value,
             )
             .order_by(WaitlistEntry.joined_at.asc(), WaitlistEntry.id.asc())
         )
     )
+    if not entries:
+        return 0
+    has_types, bookable = _ticket_stock(db, event)
+    if not bookable:
+        return 0
+    active_users = set(
+        db.scalars(
+            select(Registration.user_id).where(
+                Registration.event_id == event_id,
+                Registration.status.in_(["confirmed", "pending", "waitlisted"]),
+            )
+        )
+    )
     for entry in entries:
         if event.available_seats <= 0:
             break
-        existing = _active_registration_for_user(db, entry.user_id, event.id)
-        if existing:
+        if entry.user_id in active_users:
             entry.status = WaitlistStatus.PROMOTED.value
             entry.notified_at = now
             continue
         # Only promote when a no-ticket-type flow is possible (simple/free default).
-        has_types = db.scalar(
-            select(TicketType.id).where(
-                TicketType.event_id == event.id, TicketType.is_active.is_(True)
-            )
-        )
         if has_types:
             # Cannot safely auto-pick a paid ticket type;
             # mark notified for manual action.
             if entry.notified_at is None:
                 entry.notified_at = now
+                _notify_waitlist(
+                    db,
+                    entry,
+                    event,
+                    "A seat opened. Choose a ticket type while seats are available.",
+                    choose=True,
+                )
             continue
         if event.available_seats < 1:
             break
@@ -164,7 +240,7 @@ def promote_waitlist(db: Session, *, event_id: int) -> int:
         if seat_result.rowcount != 1:
             db.refresh(event)
             continue
-        total_amount = Decimal(event.base_price).quantize(Decimal("0.01"))
+        total_amount = _booking_amount(event.base_price, 1)
         reg = _prepare_registration(
             db,
             user_id=entry.user_id,
@@ -180,8 +256,14 @@ def promote_waitlist(db: Session, *, event_id: int) -> int:
             _notify_booking(db, reg, confirmed=True)
         entry.status = WaitlistStatus.PROMOTED.value
         entry.notified_at = now
-        _notify_waitlist_promotion(
-            user_id=entry.user_id, event_id=event.id, registration_id=reg.id
+        _notify_waitlist(
+            db,
+            entry,
+            event,
+            "Your ticket is confirmed. See My Tickets."
+            if reg.status == RegistrationStatus.CONFIRMED.value
+            else "Complete demo payment in My Bookings within "
+            f"{PAID_RESERVATION_MINUTES} minutes.",
         )
         promoted += 1
         db.refresh(event)
@@ -243,21 +325,59 @@ def expire_stale_pending_registrations(
     return count
 
 
-def get_event_availability(db: Session, event_id: int) -> dict:
-    event = _event_or_404(db, event_id)
-    expire_stale_pending_registrations(db, event_id=event.id)
-    db.commit()
-    db.refresh(event)
+def _ticket_stock(db, event):
+    """Distinguish general admission from scheduled, inactive and sold-out tiers."""
+    types = list_event_ticket_types(db, event.id, include_inactive=True)
+    if not types:
+        return False, event.available_seats
     now = _utcnow()
+    active = [tt for tt in types if _on_sale(tt, now)]
+    if not active:
+        return True, None
+    return True, min(event.available_seats, sum(tt.remaining for tt in active))
+
+
+def _on_sale(tt: TicketType, now: datetime) -> bool:
+    start = _ensure_aware(tt.sales_start)
+    end = _ensure_aware(tt.sales_end)
+    return tt.is_active and (not start or start <= now) and (not end or now <= end)
+
+
+def get_event_availability(
+    db: Session, event_id: int, *, user: User | None = None
+) -> dict:
+    event = _event_or_404(db, event_id)
+    if not event.is_active or event.status != EventStatus.PUBLISHED.value:
+        raise AppError("Event not found", status_code=404, code="not_found")
+    if expire_stale_pending_registrations(db, event_id=event.id):
+        commit_inventory(db)
+        db.refresh(event)
+    now = _utcnow()
+    waiting = (
+        user is not None
+        and db.scalar(
+            select(WaitlistEntry.id).where(
+                WaitlistEntry.event_id == event.id,
+                WaitlistEntry.user_id == user.id,
+                WaitlistEntry.status == WaitlistStatus.WAITING.value,
+            )
+        )
+        is not None
+    )
+    has_types, stock = _ticket_stock(db, event)
+    opened = _is_registration_open(event, now) and stock is not None
     return {
         "event_id": event.id,
         "capacity": event.capacity,
-        "available_seats": event.available_seats,
-        "is_registration_open": _is_registration_open(event, now),
+        "available_seats": stock or 0,
+        "is_registration_open": opened,
+        "requires_ticket_type": has_types,
         "registration_open_at": event.registration_open_at,
         "registration_close_at": event.registration_close_at,
-        "waitlist_enabled": event.available_seats <= 0
-        and event.status == EventStatus.PUBLISHED.value,
+        "waitlist_enabled": opened
+        and stock == 0
+        and (user is None or not _active_registration_for_user(db, user.id, event.id)),
+        "on_waitlist": waiting,
     }
 
 
@@ -265,33 +385,46 @@ def list_event_ticket_types(
     db: Session, event_id: int, *, include_inactive: bool = False
 ) -> list[TicketType]:
     _event_or_404(db, event_id)
+    now = _utcnow()
+    sold = (
+        select(func.coalesce(func.sum(Registration.quantity), 0))
+        .where(
+            Registration.ticket_type_id == TicketType.id,
+            or_(
+                Registration.status == RegistrationStatus.CONFIRMED.value,
+                and_(
+                    Registration.status == RegistrationStatus.PENDING.value,
+                    or_(
+                        Registration.expires_at.is_(None), Registration.expires_at > now
+                    ),
+                ),
+            ),
+        )
+        .correlate(TicketType)
+        .scalar_subquery()
+    )
     stmt = (
-        select(TicketType)
+        select(TicketType, sold)
         .where(TicketType.event_id == event_id)
         .order_by(TicketType.price.asc(), TicketType.id.asc())
     )
     if not include_inactive:
-        now = _utcnow()
         stmt = stmt.where(TicketType.is_active.is_(True))
-        rows = db.scalars(stmt).all()
-        visible = []
-        for tt in rows:
-            start = _ensure_aware(tt.sales_start)
-            end = _ensure_aware(tt.sales_end)
-            if start and now < start:
-                continue
-            if end and now > end:
-                continue
-            visible.append(tt)
-        return visible
-    return list(db.scalars(stmt).all())
+    visible = []
+    for tt, reserved in db.execute(stmt):
+        if not include_inactive and not _on_sale(tt, now):
+            continue
+        tt.remaining = max(0, tt.quantity - reserved)
+        visible.append(tt)
+    return visible
 
 
 def create_ticket_type(db: Session, *, event: Event, actor: User, data) -> TicketType:
     _assert_can_manage_event(event, actor)
+    name = " ".join(data.name.split())
     existing = db.scalar(
         select(TicketType).where(
-            TicketType.event_id == event.id, TicketType.name == data.name
+            TicketType.event_id == event.id, TicketType.name == name
         )
     )
     if existing:
@@ -314,7 +447,7 @@ def create_ticket_type(db: Session, *, event: Event, actor: User, data) -> Ticke
         )
     tt = TicketType(
         event_id=event.id,
-        name=" ".join(data.name.split()),
+        name=name,
         description=data.description.strip() if data.description else None,
         price=Decimal(data.price),
         quantity=data.quantity,
@@ -323,7 +456,9 @@ def create_ticket_type(db: Session, *, event: Event, actor: User, data) -> Ticke
         is_active=data.is_active,
     )
     db.add(tt)
-    db.commit()
+    db.flush()
+    promote_waitlist(db, event_id=event.id)
+    commit_inventory(db)
     db.refresh(tt)
     return tt
 
@@ -366,14 +501,15 @@ def update_ticket_type(
                 code="conflict",
             )
         ticket_type.quantity = data.quantity
-    if data.sales_start is not None:
+    if "sales_start" in data.model_fields_set:
         ticket_type.sales_start = data.sales_start
-    if data.sales_end is not None:
+    if "sales_end" in data.model_fields_set:
         ticket_type.sales_end = data.sales_end
     if (
         ticket_type.sales_start
         and ticket_type.sales_end
-        and ticket_type.sales_end <= ticket_type.sales_start
+        and _ensure_aware(ticket_type.sales_end)
+        <= _ensure_aware(ticket_type.sales_start)
     ):
         raise AppError(
             "sales_end must be after sales_start",
@@ -382,7 +518,9 @@ def update_ticket_type(
         )
     if data.is_active is not None:
         ticket_type.is_active = data.is_active
-    db.commit()
+    db.flush()
+    promote_waitlist(db, event_id=event.id)
+    commit_inventory(db)
     db.refresh(ticket_type)
     return ticket_type
 
@@ -490,6 +628,15 @@ def _notify_booking(
         )
 
 
+def _booking_amount(price, quantity):
+    total = (Decimal(price) * quantity).quantize(Decimal("0.01"))
+    if total >= Decimal("100000000"):
+        raise AppError(
+            "Booking amount is too large", status_code=422, code="validation_error"
+        )
+    return total
+
+
 def register_for_event(db: Session, *, event_id: int, user: User, data) -> Registration:
     now = _utcnow()
     # Lock event row when supported (Postgres). SQLite ignores FOR UPDATE.
@@ -529,21 +676,18 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
             )
         unit_price = Decimal(ticket_type.price)
     else:
-        # If event has active ticket types, require explicit selection.
-        active_types = list(
-            db.scalars(
-                select(TicketType.id).where(
-                    TicketType.event_id == event.id, TicketType.is_active.is_(True)
-                )
-            )
+        # Deactivating or scheduling a tier must not open cheaper general admission.
+        configured = db.scalar(
+            select(TicketType.id).where(TicketType.event_id == event.id).limit(1)
         )
-        if active_types:
+        if configured:
             raise AppError(
                 "ticket_type_id is required for this event",
                 status_code=422,
                 code="validation_error",
             )
 
+    total_amount = _booking_amount(unit_price, data.quantity)
     # Atomic seat reservation (prevents overbooking under concurrency).
     seat_result = db.execute(
         update(Event)
@@ -553,7 +697,6 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
     if seat_result.rowcount != 1:
         raise AppError("Event is sold out", status_code=409, code="conflict")
 
-    total_amount = (unit_price * data.quantity).quantize(Decimal("0.01"))
     registration = _prepare_registration(
         db,
         user_id=user.id,
@@ -577,7 +720,16 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
         _issue_tickets_for_registration(db, registration)
         _notify_booking(db, registration, confirmed=True)
 
-    db.commit()
+    db.execute(
+        update(WaitlistEntry)
+        .where(
+            WaitlistEntry.user_id == user.id,
+            WaitlistEntry.event_id == event.id,
+            WaitlistEntry.status == WaitlistStatus.WAITING.value,
+        )
+        .values(status=WaitlistStatus.CONVERTED.value)
+    )
+    commit_inventory(db)
     db.refresh(registration)
     if registration.status == RegistrationStatus.CONFIRMED.value:
         _email_booking_outcome(db, registration, confirmed=True)
@@ -687,7 +839,7 @@ def _confirm_pending_registration(db: Session, reg: Registration) -> Registratio
     now = _utcnow()
     if reg.expires_at and _ensure_aware(reg.expires_at) <= now:
         expire_stale_pending_registrations(db, event_id=event.id)
-        db.commit()
+        commit_inventory(db)
         raise AppError(
             "Registration reservation has expired", status_code=409, code="conflict"
         )
@@ -791,7 +943,7 @@ def list_my_registrations(db: Session, *, user: User) -> list[Registration]:
     if has_stale:
         expired = expire_stale_pending_registrations(db)
         if expired:
-            db.commit()
+            commit_inventory(db)
     stmt = (
         select(Registration)
         .options(
@@ -858,26 +1010,27 @@ def cancel_registration(
     _notify_booking(db, reg, confirmed=False)
     db.flush()
     promote_waitlist(db, event_id=event.id)
-    db.commit()
+    commit_inventory(db)
     db.refresh(reg)
     _email_booking_outcome(db, reg, confirmed=False)
     return reg
 
 
 def join_waitlist(db: Session, *, event_id: int, user: User) -> WaitlistEntry:
-    event = _event_or_404(db, event_id)
+    event = db.get(Event, event_id, with_for_update=True, populate_existing=True)
+    if event is None:
+        raise AppError("Event not found", status_code=404, code="not_found")
     expire_stale_pending_registrations(db, event_id=event.id)
     db.refresh(event)
     now = _utcnow()
     if not _is_registration_open(event, now):
-        # Keep waitlist rules simple: only published, not-yet-ended events.
-        if event.status != EventStatus.PUBLISHED.value or event.end_time <= now:
-            raise AppError(
-                "Event is not accepting waitlist entries",
-                status_code=409,
-                code="conflict",
-            )
-    if event.available_seats > 0:
+        raise AppError(
+            "Event is not accepting waitlist entries", status_code=409, code="conflict"
+        )
+    _, stock = _ticket_stock(db, event)
+    if stock is None:
+        raise AppError("Ticket sales are closed", status_code=409, code="conflict")
+    if stock > 0:
         raise AppError(
             "Seats are available; register instead of joining waitlist",
             status_code=409,
@@ -896,11 +1049,11 @@ def join_waitlist(db: Session, *, event_id: int, user: User) -> WaitlistEntry:
         )
     )
     if existing:
-        if existing.status == WaitlistStatus.CANCELLED.value:
+        if existing.status != WaitlistStatus.WAITING.value:
             existing.status = WaitlistStatus.WAITING.value
             existing.joined_at = now
             existing.notified_at = None
-            db.commit()
+            commit_inventory(db)
             db.refresh(existing)
             return existing
         raise AppError(
@@ -913,18 +1066,19 @@ def join_waitlist(db: Session, *, event_id: int, user: User) -> WaitlistEntry:
         joined_at=now,
     )
     db.add(entry)
-    db.commit()
+    commit_inventory(db)
     db.refresh(entry)
     return entry
 
 
 def leave_waitlist(db: Session, *, event_id: int, user: User) -> None:
+    db.scalar(select(Event.id).where(Event.id == event_id).with_for_update())
     entry = db.scalar(
         select(WaitlistEntry).where(
             WaitlistEntry.user_id == user.id, WaitlistEntry.event_id == event_id
         )
     )
-    if entry is None or entry.status == WaitlistStatus.CANCELLED.value:
+    if entry is None or entry.status != WaitlistStatus.WAITING.value:
         raise AppError("Waitlist entry not found", status_code=404, code="not_found")
     entry.status = WaitlistStatus.CANCELLED.value
     db.commit()

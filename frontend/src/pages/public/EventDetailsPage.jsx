@@ -229,6 +229,7 @@ export default function EventDetailsPage() {
   const fav = !!favorites[event?.id]
 
   const [selectedTypeId, setSelectedTypeId] = useState(null)
+  const [availability, setAvailability] = useState(null)
   const [quantity, setQuantity] = useState(1)
 
   useEffect(() => {
@@ -274,12 +275,16 @@ export default function EventDetailsPage() {
       setTypesLoading(true)
       setTypesError('')
       try {
-        const res = await eventsApi.ticketTypes(event.id)
+        const [res, stock] = await Promise.all([
+          eventsApi.ticketTypes(event.id), eventsApi.availability(event.id),
+        ])
         const types = normalizeList(res?.data).filter((t) => t.is_active !== false)
         if (!mounted) return
+        setAvailability(stock.data)
         setTicketTypes(types)
+        setQuantity(1)
         if (types.length > 0) {
-          const firstAvailable = types.find((t) => Number(t.price) >= 0)
+          const firstAvailable = types.find((t) => t.remaining !== 0)
           setSelectedTypeId((firstAvailable || types[0]).id)
         }
       } catch (err) {
@@ -291,29 +296,21 @@ export default function EventDetailsPage() {
     }
     loadTypes()
     return () => { mounted = false }
-  }, [event?.id])
+  }, [event?.id, user?.id])
 
   const selectedType = useMemo(
     () => ticketTypes.find((t) => t.id === selectedTypeId) || null,
     [ticketTypes, selectedTypeId]
   )
 
-  const typeRemaining = useMemo(() => {
-    if (!selectedType) return null
-    // Availability is enforced server-side; this is only a display estimate
-    // derived from the event-level seat count when type inventory is unknown.
-    const seats = event?.available_seats
-    const typeQty = selectedType.quantity
-    if (typeof typeQty === 'number') return typeQty
-    return typeof seats === 'number' ? seats : null
-  }, [selectedType, event?.available_seats])
-
-  const maxQty = Math.min(MAX_QTY, typeRemaining ?? MAX_QTY)
+  const seats = availability?.available_seats ?? event?.available_seats
+  const typeRemaining = selectedType?.remaining ?? selectedType?.quantity
+  const maxQty = Math.min(MAX_QTY, typeRemaining ?? MAX_QTY, seats ?? MAX_QTY)
   const clampedQty = Math.max(1, Math.min(quantity, Math.max(1, maxQty)))
   const unitPrice = selectedType ? Number(selectedType.price) || 0
     : Number(event?.ticket_price ?? event?.min_price ?? 0) || 0
   const estimatedTotal = unitPrice * clampedQty
-  const isSoldOut = event?.available_seats != null && Number(event.available_seats) <= 0
+  const isSoldOut = maxQty <= 0
   const isFreeSelection = unitPrice === 0
 
   const handleShare = async () => {
@@ -330,6 +327,22 @@ export default function EventDetailsPage() {
 
   const requireLogin = () => {
     navigate('/login', { state: { from: { pathname: `/event/${id}` } } })
+  }
+
+  const toggleWaitlist = async () => {
+    if (!user) return requireLogin()
+    setBusy(true)
+    setActionError('')
+    try {
+      if (availability.on_waitlist) await eventsApi.leaveWaitlist(event.id)
+      else await eventsApi.joinWaitlist(event.id)
+      setAvailability((await eventsApi.availability(event.id)).data)
+    } catch (err) {
+      const detail = err.response?.data?.detail
+      setActionError(typeof detail === 'string' ? detail : 'Could not update the waitlist. Please refresh.')
+    } finally {
+      setBusy(false)
+    }
   }
 
   const handleFreeRegister = async () => {
@@ -457,10 +470,10 @@ export default function EventDetailsPage() {
                 <div className="detail-meta-value" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                   <Ticket size={18} style={{ color: 'var(--primary)', flexShrink: 0 }} />
                   <span>
-                    {isSoldOut
+                    {availability?.is_registration_open === false ? 'Registration closed' : isSoldOut
                       ? 'Sold out'
-                      : event.available_seats != null
-                        ? `${event.available_seats} seats available`
+                      : seats != null
+                        ? `${seats} seats available`
                         : 'Tickets available'}
                   </span>
                 </div>
@@ -505,6 +518,7 @@ export default function EventDetailsPage() {
                         type="button"
                         onClick={() => { setSelectedTypeId(t.id); setQuantity(1) }}
                         aria-pressed={selected}
+                        disabled={t.remaining === 0}
                         style={{
                           textAlign: 'left', width: '100%', padding: '12px 14px', borderRadius: 12,
                           border: `1px solid ${selected ? 'var(--primary)' : 'var(--border)'}`,
@@ -517,13 +531,15 @@ export default function EventDetailsPage() {
                           {t.description && <span style={{ display: 'block', fontSize: 13, color: 'var(--text-muted)', marginTop: 2 }}>{t.description}</span>}
                         </span>
                         <span style={{ fontWeight: 700, color: Number(t.price) === 0 ? 'var(--success)' : 'var(--text)', whiteSpace: 'nowrap' }}>
-                          {inr(t.price)}
+                          {t.remaining === 0 ? 'Sold out' : inr(t.price)}
                         </span>
                       </button>
                     )
                   })}
                 </div>
               </div>
+            ) : availability?.requires_ticket_type ? (
+              <p style={{ marginTop: 16 }}>No ticket types are on sale right now.</p>
             ) : (
               <p style={{ marginTop: 16, fontSize: 14, color: 'var(--text-muted)' }}>
                 General admission — {inr(event.ticket_price ?? event.min_price)}
@@ -542,7 +558,7 @@ export default function EventDetailsPage() {
               <div className="booking-row" style={{ alignItems: 'center' }}>
                 <span style={{ color: 'var(--text-muted)' }}>Quantity</span>
                 <div className="qty-control">
-                  <button type="button" className="qty-btn" aria-label="Decrease quantity" onClick={() => setQuantity((q) => Math.max(1, q - 1))} disabled={clampedQty <= 1}><Minus size={16} /></button>
+                  <button type="button" className="qty-btn" aria-label="Decrease quantity" onClick={() => setQuantity(clampedQty - 1)} disabled={clampedQty <= 1}><Minus size={16} /></button>
                   <span className="qty-value">{clampedQty}</span>
                   <button type="button" className="qty-btn" aria-label="Increase quantity" onClick={() => setQuantity((q) => Math.min(MAX_QTY, q + 1))} disabled={clampedQty >= maxQty}><Plus size={16} /></button>
                 </div>
@@ -564,7 +580,19 @@ export default function EventDetailsPage() {
               </div>
             )}
 
-            {isSoldOut ? (
+            {!typesLoading && !typesError && (availability?.waitlist_enabled || availability?.on_waitlist) && (
+              <>
+                {availability.on_waitlist && <p role="status">You’re on the waitlist. Check Notifications for updates.</p>}
+                <button type="button" className="btn btn-outline btn-block" onClick={toggleWaitlist} disabled={busy}>
+                  {availability.on_waitlist ? 'Leave waitlist' : user ? 'Join waitlist' : 'Sign in to join waitlist'}
+                </button>
+              </>
+            )}
+            {typesError || availability?.is_registration_open === false ? (
+              <button type="button" className="btn btn-secondary btn-block" disabled>
+                {typesError ? 'Tickets unavailable' : 'Registration closed'}
+              </button>
+            ) : isSoldOut ? (
               <button type="button" className="btn btn-secondary btn-block" disabled style={{ marginTop: 18, padding: '14px 20px' }}>
                 Sold out
               </button>

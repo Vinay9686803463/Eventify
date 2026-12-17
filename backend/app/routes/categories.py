@@ -1,4 +1,4 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 
 from app.core.api_responses import (
     CONFLICT,
@@ -10,6 +10,7 @@ from app.core.api_responses import (
     merge,
 )
 from app.core.dependencies import AdminUser, DatabaseSession, OptionalUser
+from app.core.rate_limit import rate_limit_api
 from app.models.user import UserRole
 from app.schemas.category import (
     CategoryCreate,
@@ -70,6 +71,7 @@ def get_category(
     response_model=CategoryResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create a category",
+    dependencies=[Depends(rate_limit_api)],
     description="Administrators manage the category catalogue.",
     responses=merge(
         UNAUTHORIZED,
@@ -91,6 +93,7 @@ def create_category(
     "/{category_id}",
     response_model=CategoryResponse,
     summary="Update a category",
+    dependencies=[Depends(rate_limit_api)],
     responses=merge(
         UNAUTHORIZED,
         FORBIDDEN,
@@ -113,6 +116,7 @@ def update_category(
     "/{category_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete or deactivate a category",
+    dependencies=[Depends(rate_limit_api)],
     description=(
         "Unused categories are deleted. Categories referenced by events are "
         "deactivated so historical events keep their category."

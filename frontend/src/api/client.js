@@ -178,6 +178,8 @@ export const eventsApi = {
   update: (id, data) => http({ method: 'patch', url: `/events/${id}`, data }),
   delete: (id) => http({ method: 'delete', url: `/events/${id}` }),
   availability: (id) => http({ method: 'get', url: `/events/${id}/availability` }),
+  joinWaitlist: (id) => http({ method: 'post', url: `/events/${id}/waitlist` }),
+  leaveWaitlist: (id) => http({ method: 'delete', url: `/events/${id}/waitlist` }),
   ticketTypes: (id, params) => http({ method: 'get', url: `/events/${id}/ticket-types`, params }),
   register: (id, payload) => http({ method: 'post', url: `/events/${id}/register`, data: payload }),
   publish: (id) => http({ method: 'post', url: `/events/${id}/publish` }),
@@ -254,6 +256,7 @@ export const organizerApi = {
   allEvents: () => allEventPages(organizerApi.myEvents),
   eventRegistrations: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/registrations` }),
   eventTickets: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/tickets` }),
+  waitlist: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/waitlist` }),
   exportRegistrationsCsv: (eventId) =>
     http({ method: 'get', url: `/organizer/events/${eventId}/registrations/export`, responseType: 'blob' }),
 };

@@ -9,8 +9,9 @@ the storage for a shared backend (for example Redis) while keeping the same
 import math
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
+from ipaddress import IPv6Address, ip_address
 
 from fastapi import HTTPException, Request, status
 
@@ -23,7 +24,7 @@ _MAX_TRACKED_KEYS = 10_000
 class SlidingWindowRateLimiter:
     max_attempts: int
     window_seconds: float
-    _events: dict[str, deque[float]] = field(default_factory=dict)
+    _events: OrderedDict[str, deque[float]] = field(default_factory=OrderedDict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def hit(self, key: str, *, now: float | None = None) -> float | None:
@@ -32,11 +33,14 @@ class SlidingWindowRateLimiter:
         Returns ``None`` when the attempt is allowed, otherwise the number of
         seconds the caller should wait before retrying.
         """
-        current = time.monotonic() if now is None else now
-        cutoff = current - self.window_seconds
-
         with self._lock:
+            current = time.monotonic() if now is None else now
+            cutoff = current - self.window_seconds
             self._prune(current)
+            if key not in self._events and len(self._events) >= _MAX_TRACKED_KEYS:
+                # Preserve active limits. The oldest key expires first.
+                oldest = next(iter(self._events.values()))
+                return oldest[-1] + self.window_seconds - current
 
             bucket = self._events.setdefault(key, deque())
 
@@ -47,6 +51,7 @@ class SlidingWindowRateLimiter:
                 return max(0.0, bucket[0] + self.window_seconds - current)
 
             bucket.append(current)
+            self._events.move_to_end(key)
             return None
 
     def reset(self) -> None:
@@ -58,14 +63,8 @@ class SlidingWindowRateLimiter:
             return
 
         cutoff = current - self.window_seconds
-        stale_keys = [
-            key
-            for key, bucket in self._events.items()
-            if not bucket or bucket[-1] <= cutoff
-        ]
-
-        for key in stale_keys:
-            self._events.pop(key, None)
+        while self._events and next(iter(self._events.values()))[-1] <= cutoff:
+            self._events.popitem(last=False)
 
 
 auth_rate_limiter = SlidingWindowRateLimiter(
@@ -78,10 +77,44 @@ api_rate_limiter = SlidingWindowRateLimiter(
 )
 
 
+def _address(raw: str):
+    if "%" in raw:
+        raise ValueError("Scoped addresses are not forwarded client IPs")
+    addr = ip_address(raw.strip())
+    if isinstance(addr, IPv6Address) and addr.ipv4_mapped:
+        return addr.ipv4_mapped
+    return addr
+
+
+def _client_ip(request: Request) -> str:
+    """Use the socket peer unless a configured proxy appended a client IP.
+
+    Run Uvicorn with --no-proxy-headers so it preserves the actual socket peer.
+    Stop at the nearest untrusted address, ignoring all user-controlled prefixes.
+    """
+    peer = request.client.host if request.client else "unknown"
+    try:
+        addr = _address(peer)
+    except ValueError:
+        return peer
+    networks = settings.trusted_proxies
+    if not any(addr in net for net in networks):
+        return str(addr)
+    for header in reversed(request.headers.getlist("x-forwarded-for")):
+        for hop in reversed(header.split(",")):
+            try:
+                candidate = _address(hop)
+            except ValueError:
+                return str(addr)
+            if not any(candidate in net for net in networks):
+                return str(candidate)
+    return str(addr)
+
+
 def _client_key(request: Request, scope: str) -> str:
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    client = forwarded or (request.client.host if request.client else "unknown")
-    return f"{scope}:{request.method}:{request.url.path}:{client}"
+    # Varying a resource ID must not buy a fresh allowance.
+    path = getattr(request.scope.get("route"), "path", request.url.path)
+    return f"{scope}:{request.method}:{path}:{_client_ip(request)}"
 
 
 def _enforce(

@@ -5,6 +5,7 @@ Revises: 3ae253bd2654
 Create Date: 2026-12-08 18:30:00.000000
 
 """
+
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -108,7 +109,9 @@ def upgrade() -> None:
             server_default="0",
             nullable=False,
         ),
-        sa.Column("currency", sa.String(length=3), server_default="INR", nullable=False),
+        sa.Column(
+            "currency", sa.String(length=3), server_default="INR", nullable=False
+        ),
         sa.Column("is_featured", sa.Boolean(), server_default="false", nullable=False),
         sa.Column("is_active", sa.Boolean(), server_default="true", nullable=False),
         sa.Column(
@@ -158,19 +161,29 @@ def upgrade() -> None:
             "event_type = 'physical' OR online_meeting_url IS NOT NULL",
             name="ck_events_online_url_required",
         ),
-        sa.ForeignKeyConstraint(["category_id"], ["categories.id"], ondelete="RESTRICT"),
+        sa.ForeignKeyConstraint(
+            ["category_id"], ["categories.id"], ondelete="RESTRICT"
+        ),
         sa.ForeignKeyConstraint(["organizer_id"], ["users.id"], ondelete="RESTRICT"),
         sa.ForeignKeyConstraint(["venue_id"], ["venues.id"], ondelete="RESTRICT"),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index(op.f("ix_events_category_id"), "events", ["category_id"], unique=False)
-    op.create_index(op.f("ix_events_organizer_id"), "events", ["organizer_id"], unique=False)
+    op.create_index(
+        op.f("ix_events_category_id"), "events", ["category_id"], unique=False
+    )
+    op.create_index(
+        op.f("ix_events_organizer_id"), "events", ["organizer_id"], unique=False
+    )
     op.create_index(op.f("ix_events_slug"), "events", ["slug"], unique=True)
-    op.create_index(op.f("ix_events_start_time"), "events", ["start_time"], unique=False)
+    op.create_index(
+        op.f("ix_events_start_time"), "events", ["start_time"], unique=False
+    )
     op.create_index(op.f("ix_events_status"), "events", ["status"], unique=False)
     op.create_index(op.f("ix_events_title"), "events", ["title"], unique=False)
     op.create_index(op.f("ix_events_venue_id"), "events", ["venue_id"], unique=False)
-    op.create_index("ix_events_status_start", "events", ["status", "start_time"], unique=False)
+    op.create_index(
+        "ix_events_status_start", "events", ["status", "start_time"], unique=False
+    )
 
     op.create_table(
         "ticket_types",
@@ -178,20 +191,37 @@ def upgrade() -> None:
         sa.Column("event_id", sa.Integer(), nullable=False),
         sa.Column("name", sa.String(length=120), nullable=False),
         sa.Column("description", sa.String(length=500), nullable=True),
-        sa.Column("price", sa.Numeric(precision=10, scale=2), server_default="0", nullable=False),
+        sa.Column(
+            "price",
+            sa.Numeric(precision=10, scale=2),
+            server_default="0",
+            nullable=False,
+        ),
         sa.Column("quantity", sa.Integer(), nullable=False),
         sa.Column("sales_start", sa.DateTime(timezone=True), nullable=True),
         sa.Column("sales_end", sa.DateTime(timezone=True), nullable=True),
         sa.Column("is_active", sa.Boolean(), server_default="true", nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.CheckConstraint("price >= 0", name="ck_ticket_types_price_non_negative"),
         sa.CheckConstraint("quantity > 0", name="ck_ticket_types_quantity_positive"),
         sa.ForeignKeyConstraint(["event_id"], ["events.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("event_id", "name", name="uq_ticket_types_event_name"),
     )
-    op.create_index(op.f("ix_ticket_types_event_id"), "ticket_types", ["event_id"], unique=False)
+    op.create_index(
+        op.f("ix_ticket_types_event_id"), "ticket_types", ["event_id"], unique=False
+    )
 
     op.create_table(
         "registrations",
@@ -202,27 +232,72 @@ def upgrade() -> None:
         sa.Column("registration_number", sa.String(length=40), nullable=False),
         sa.Column("status", sa.String(length=30), nullable=False),
         sa.Column("quantity", sa.Integer(), server_default="1", nullable=False),
-        sa.Column("total_amount", sa.Numeric(precision=10, scale=2), server_default="0", nullable=False),
-        sa.Column("registered_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "total_amount",
+            sa.Numeric(precision=10, scale=2),
+            server_default="0",
+            nullable=False,
+        ),
+        sa.Column(
+            "registered_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.Column("cancelled_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.CheckConstraint("quantity > 0", name="ck_registrations_quantity_positive"),
-        sa.CheckConstraint("total_amount >= 0", name="ck_registrations_total_non_negative"),
+        sa.CheckConstraint(
+            "total_amount >= 0", name="ck_registrations_total_non_negative"
+        ),
         sa.ForeignKeyConstraint(["event_id"], ["events.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["ticket_type_id"], ["ticket_types.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(
+            ["ticket_type_id"], ["ticket_types.id"], ondelete="SET NULL"
+        ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("registration_number", name="uq_registrations_number"),
         sa.UniqueConstraint("user_id", "event_id", name="uq_registrations_user_event"),
     )
-    op.create_index(op.f("ix_registrations_event_id"), "registrations", ["event_id"], unique=False)
-    op.create_index(op.f("ix_registrations_expires_at"), "registrations", ["expires_at"], unique=False)
-    op.create_index(op.f("ix_registrations_registration_number"), "registrations", ["registration_number"], unique=False)
-    op.create_index(op.f("ix_registrations_status"), "registrations", ["status"], unique=False)
-    op.create_index(op.f("ix_registrations_ticket_type_id"), "registrations", ["ticket_type_id"], unique=False)
-    op.create_index(op.f("ix_registrations_user_id"), "registrations", ["user_id"], unique=False)
+    op.create_index(
+        op.f("ix_registrations_event_id"), "registrations", ["event_id"], unique=False
+    )
+    op.create_index(
+        op.f("ix_registrations_expires_at"),
+        "registrations",
+        ["expires_at"],
+        unique=False,
+    )
+    op.create_index(
+        op.f("ix_registrations_registration_number"),
+        "registrations",
+        ["registration_number"],
+        unique=False,
+    )
+    op.create_index(
+        op.f("ix_registrations_status"), "registrations", ["status"], unique=False
+    )
+    op.create_index(
+        op.f("ix_registrations_ticket_type_id"),
+        "registrations",
+        ["ticket_type_id"],
+        unique=False,
+    )
+    op.create_index(
+        op.f("ix_registrations_user_id"), "registrations", ["user_id"], unique=False
+    )
 
     op.create_table(
         "tickets",
@@ -231,18 +306,38 @@ def upgrade() -> None:
         sa.Column("ticket_type_id", sa.Integer(), nullable=True),
         sa.Column("ticket_number", sa.String(length=40), nullable=False),
         sa.Column("status", sa.String(length=30), nullable=False),
-        sa.Column("issued_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "issued_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.Column("checked_in_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.ForeignKeyConstraint(["registration_id"], ["registrations.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["ticket_type_id"], ["ticket_types.id"], ondelete="SET NULL"),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["registration_id"], ["registrations.id"], ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["ticket_type_id"], ["ticket_types.id"], ondelete="SET NULL"
+        ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("ticket_number", name="uq_tickets_number"),
     )
-    op.create_index(op.f("ix_tickets_registration_id"), "tickets", ["registration_id"], unique=False)
+    op.create_index(
+        op.f("ix_tickets_registration_id"), "tickets", ["registration_id"], unique=False
+    )
     op.create_index(op.f("ix_tickets_status"), "tickets", ["status"], unique=False)
-    op.create_index(op.f("ix_tickets_ticket_number"), "tickets", ["ticket_number"], unique=False)
-    op.create_index(op.f("ix_tickets_ticket_type_id"), "tickets", ["ticket_type_id"], unique=False)
+    op.create_index(
+        op.f("ix_tickets_ticket_number"), "tickets", ["ticket_number"], unique=False
+    )
+    op.create_index(
+        op.f("ix_tickets_ticket_type_id"), "tickets", ["ticket_type_id"], unique=False
+    )
 
     op.create_table(
         "waitlist_entries",
@@ -250,16 +345,33 @@ def upgrade() -> None:
         sa.Column("user_id", sa.Integer(), nullable=False),
         sa.Column("event_id", sa.Integer(), nullable=False),
         sa.Column("status", sa.String(length=30), nullable=False),
-        sa.Column("joined_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "joined_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.Column("notified_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["event_id"], ["events.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("user_id", "event_id", name="uq_waitlist_user_event"),
     )
-    op.create_index(op.f("ix_waitlist_entries_event_id"), "waitlist_entries", ["event_id"], unique=False)
-    op.create_index(op.f("ix_waitlist_entries_status"), "waitlist_entries", ["status"], unique=False)
-    op.create_index(op.f("ix_waitlist_entries_user_id"), "waitlist_entries", ["user_id"], unique=False)
+    op.create_index(
+        op.f("ix_waitlist_entries_event_id"),
+        "waitlist_entries",
+        ["event_id"],
+        unique=False,
+    )
+    op.create_index(
+        op.f("ix_waitlist_entries_status"), "waitlist_entries", ["status"], unique=False
+    )
+    op.create_index(
+        op.f("ix_waitlist_entries_user_id"),
+        "waitlist_entries",
+        ["user_id"],
+        unique=False,
+    )
 
 
 def downgrade() -> None:
@@ -277,7 +389,9 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_registrations_user_id"), table_name="registrations")
     op.drop_index(op.f("ix_registrations_ticket_type_id"), table_name="registrations")
     op.drop_index(op.f("ix_registrations_status"), table_name="registrations")
-    op.drop_index(op.f("ix_registrations_registration_number"), table_name="registrations")
+    op.drop_index(
+        op.f("ix_registrations_registration_number"), table_name="registrations"
+    )
     op.drop_index(op.f("ix_registrations_expires_at"), table_name="registrations")
     op.drop_index(op.f("ix_registrations_event_id"), table_name="registrations")
     op.drop_table("registrations")

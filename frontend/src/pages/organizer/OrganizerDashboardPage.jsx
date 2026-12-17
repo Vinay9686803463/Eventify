@@ -25,7 +25,7 @@ import {
   Users,
 } from 'lucide-react'
 import DashboardLayout from '../../components/layout/DashboardLayout'
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import DashboardChart from '../../components/ui/DashboardChart'
 import { attendanceApi, categoriesApi, eventsApi, organizerApi, venuesApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
@@ -670,6 +670,10 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
 }
 
 function TicketTypesPanel({ event }) {
+  const [editing, setEditing] = useState(null)
+  const reset = () => {
+    setEditing(null); setName(''); setPrice('0'); setQuantity('')
+  }
   const [types, setTypes] = useState(null)
   const [loading, setLoading] = useState(true)
   const [name, setName] = useState('')
@@ -707,17 +711,18 @@ function TicketTypesPanel({ event }) {
     setBusy(true)
     setPanelError('')
     try {
-      await eventsApi.createTicketType(event.id, {
+      const payload = {
         name: name.trim(),
         price: String(price || '0'),
         quantity: Number(quantity),
-        is_active: true,
-      })
-      setName(''); setPrice('0'); setQuantity('')
+      }
+      if (editing) await eventsApi.updateTicketType(event.id, editing, payload)
+      else await eventsApi.createTicketType(event.id, payload)
+      reset()
       reload()
     } catch (err) {
-      const msg = err?.response?.data?.detail || 'Could not create ticket type.'
-      setPanelError(typeof msg === 'string' ? msg : 'Could not create ticket type.')
+      const msg = err?.response?.data?.detail
+      setPanelError(typeof msg === 'string' ? msg : 'Could not save ticket type.')
     } finally {
       setBusy(false)
     }
@@ -758,7 +763,13 @@ function TicketTypesPanel({ event }) {
                   <td>{Number(tt.price) === 0 ? 'Free' : `₹${Number(tt.price).toLocaleString('en-IN')}`}</td>
                   <td>{tt.quantity}</td>
                   <td><span className={`db-badge ${tt.is_active === false ? 'gray' : 'green'}`}>{tt.is_active === false ? 'inactive' : 'active'}</span></td>
-                  <td><button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={busy} onClick={() => toggleActive(tt)}>{tt.is_active === false ? 'Activate' : 'Deactivate'}</button></td>
+                  <td><div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={busy} onClick={() => {
+                      setEditing(tt.id); setName(tt.name); setPrice(String(tt.price)); setQuantity(String(tt.quantity))
+                      document.getElementById('tt-name')?.focus()
+                    }}>Edit</button>
+                    <button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={busy} onClick={() => toggleActive(tt)}>{tt.is_active === false ? 'Activate' : 'Deactivate'}</button>
+                  </div></td>
                 </tr>
               ))}
             </tbody>
@@ -778,7 +789,8 @@ function TicketTypesPanel({ event }) {
           <label className="field-label" htmlFor="tt-qty">Quantity</label>
           <input id="tt-qty" className="input" type="number" min="1" required value={quantity} onChange={(e) => setQuantity(e.target.value)} />
         </div>
-        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || loading || !types}>Add ticket type</button>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || loading || !types}>{editing ? 'Save ticket type' : 'Add ticket type'}</button>
+        {editing && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={reset}>Cancel edit</button>}
       </form>
     </div>
   )
@@ -809,6 +821,41 @@ function useEventRegistrations(eventId) {
   return { rows, loading, loadError }
 }
 
+function EventParticipation({ eventId }) {
+  const [data, setData] = useState(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let current = true
+    Promise.all([organizerApi.waitlist(eventId), attendanceApi.summary(eventId)])
+      .then(([queue, attendance]) => {
+        if (current) setData({ queue: queue.data, attendance: attendance.data })
+      })
+      .catch(() => { if (current) setFailed(true) })
+    return () => { current = false }
+  }, [eventId])
+  if (failed) return <p role="alert">Could not load attendance and waitlist.</p>
+  if (!data) return <p role="status">Loading attendance and waitlist…</p>
+  const waiting = data.queue.filter(entry => entry.status === 'waiting')
+  return (
+    <div>
+      <p>{data.attendance.total_checked_in} of {data.attendance.total_issued_tickets} tickets checked in</p>
+      <details>
+        <summary>Waitlist ({waiting.length} waiting)</summary>
+        <p className="db-table-muted">General admission is promoted in joining order. For ticket types, customers are notified to choose a ticket.</p>
+        {data.queue.length > 0 && <TableScroll label="Event waitlist">
+          <table className="db-table">
+            <thead><tr><th>User ID</th><th>Joined</th><th>Status</th></tr></thead>
+            <tbody>{data.queue.map(entry => <tr key={entry.id}>
+              <td>{entry.user_id}</td><td>{formatEventDate(entry.joined_at)}</td>
+              <td>{entry.notified_at && entry.status === 'waiting' ? 'notified' : entry.status}</td>
+            </tr>)}</tbody>
+          </table>
+        </TableScroll>}
+      </details>
+    </div>
+  )
+}
+
 function EventRegistrationsPanel({ events, title }) {
   const [eventId, setEventId] = useState('')
   const [exportError, setExportError] = useState('')
@@ -828,6 +875,7 @@ function EventRegistrationsPanel({ events, title }) {
         </select>
       </div>
       {(loadError || exportError) && <div className="db-notice warn" role="alert">{loadError || exportError}</div>}
+      {title && effectiveEventId && <EventParticipation key={effectiveEventId} eventId={effectiveEventId} />}
       <div>
         <button
           type="button"
@@ -889,18 +937,7 @@ function AnalyticsPanel({ events, stats, onSelectEvent }) {
         <StatCard icon={Ticket} label="Confirmed revenue" value={stats.revenue} meta="Demo payments confirmed" tone="green" />
         <StatCard icon={Calendar} label="Events" value={events.length} meta="In your account" tone="amber" />
       </div>
-      <div style={{ width: '100%', height: 300 }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chartData}>
-              <CartesianGrid strokeDasharray="3 3" />
-              <XAxis dataKey="name" stroke="var(--text-muted)" tick={{ fontSize: 11 }} />
-              <YAxis stroke="var(--text-muted)" allowDecimals={false} />
-              <Tooltip contentStyle={{ background: 'var(--surface)' }} />
-              <Legend />
-              <Bar dataKey="registrations" fill="var(--primary)" name="Registrations" radius={[6, 6, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-      </div>
+      <DashboardChart data={chartData} field="registrations" label="Registrations" />
       <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => onSelectEvent?.()}>Go to My Events</button>
     </div>
   )
@@ -913,8 +950,7 @@ export default function OrganizerDashboard() {
   const [error, setError] = useState('')
   const [eventData, setEventData] = useState(null)
   const events = eventData ?? []
-  const [categories, setCategories] = useState([])
-  const [venues, setVenues] = useState([])
+  const [formOptions, setFormOptions] = useState(null)
   const [editingEvent, setEditingEvent] = useState(null)
   const [managedEventId, setManagedEventId] = useState('')
   const [actionBusyId, setActionBusyId] = useState(null)
@@ -927,24 +963,29 @@ export default function OrganizerDashboard() {
     async function load() {
       setLoading(true)
       setError('')
-      const [eventsRes, catsRes, venuesRes] = await Promise.allSettled([
-        organizerApi.allEvents(),
-        categoriesApi.list(),
-        venuesApi.list(),
-      ])
-      if (!mounted) return
-      if (eventsRes.status === 'fulfilled') setEventData(eventsRes.value)
-      else setError(eventsRes.reason?.response?.data?.detail || 'Could not load organizer events. Please try again.')
-      if (eventsRes.status === 'fulfilled' && (catsRes.status === 'rejected' || venuesRes.status === 'rejected')) {
-        setError('Some event form options could not be loaded.')
+      try {
+        const events = await organizerApi.allEvents()
+        if (mounted) setEventData(events)
+      } catch {
+        if (mounted) setError('Could not load organizer events. Please try again.')
+      } finally {
+        if (mounted) setLoading(false)
       }
-      if (catsRes.status === 'fulfilled') setCategories(normalizeList(catsRes.value?.data))
-      if (venuesRes.status === 'fulfilled') setVenues(normalizeList(venuesRes.value?.data))
-      setLoading(false)
     }
     load()
     return () => { mounted = false }
   }, [refreshKey])
+
+  useEffect(() => {
+    if (section !== 'create') return
+    let current = true
+    Promise.all([categoriesApi.list(), venuesApi.list()])
+      .then(([cats, venues]) => {
+        if (current) setFormOptions({ categories: normalizeList(cats.data), venues: normalizeList(venues.data) })
+      })
+      .catch(() => { if (current) setError('Some event form options could not be loaded.') })
+    return () => { current = false }
+  }, [section, refreshKey])
 
   const managedEvent = events.find((e) => String(e.id) === String(managedEventId)) || events[0] || null
 
@@ -1088,14 +1129,13 @@ export default function OrganizerDashboard() {
             <div><h2 className="db-panel-title">{editingEvent ? 'Edit event' : 'Create event'}</h2><p className="db-panel-subtitle">{editingEvent ? 'Update your event details.' : 'New events start as drafts — publish when ready.'}</p></div>
           </div>
           <div className="db-panel-body">
-            <EventEditor
+            {!formOptions ? <p role="status">Loading categories and venues…</p> : <EventEditor
               key={editingEvent?.id || 'new'}
               eventId={editingEvent?.id}
-              categories={categories}
-              venues={venues}
+              {...formOptions}
               onSaved={() => { setEditingEvent(null); refresh(); setSection('events') }}
               onCancel={() => { setEditingEvent(null); setSection('events') }}
-            />
+            />}
           </div>
         </div>
       )}

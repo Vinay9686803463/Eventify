@@ -41,3 +41,21 @@ eventify_backup*/
 /.env.local
 frontend/.env.local
 backend/.env.local
+
+# Local test evidence, captured messages and isolated databases
+eventify-e2e-*/
+eventify-results-*/
+playwright-report/
+test-results/
+.auth/
+fixture.json
+ui_fixture.json
+qr-fixture.png
+organizer.txt
+*.eml
+*.db
+*.sqlite*
+*.sql
+*.pem
+*.key
+.vercel/

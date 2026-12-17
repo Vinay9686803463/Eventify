@@ -40,16 +40,21 @@ export default function CheckoutPage() {
       setLoading(true)
       setError('')
       try {
-        const [eventRes, typesRes] = await Promise.all([
+        const [eventRes, typesRes, stock] = await Promise.all([
           eventsApi.detail(eventId),
-          eventsApi.ticketTypes(eventId).catch(() => null),
+          eventsApi.ticketTypes(eventId),
+          eventsApi.availability(eventId),
         ])
         if (!mounted) return
+        if (!stock.data.is_registration_open) {
+          setError('Registration is closed. Return to the event page for current availability.')
+          return
+        }
         const data = eventRes?.data?.event || eventRes?.data
-        setEvent(normalizeEvent(data))
+        setEvent({ ...normalizeEvent(data), available_seats: stock.data.available_seats })
         const types = typesRes ? normalizeList(typesRes?.data) : []
         setTicketTypes(types)
-        if (ticketTypeId == null && types.length > 0) setTicketTypeId(types[0].id)
+        setTicketTypeId(current => current ?? types.find(t => t.remaining !== 0)?.id ?? null)
       } catch {
         if (mounted) setError('Could not load checkout details. Please return to the event page and try again.')
       } finally {
@@ -58,7 +63,6 @@ export default function CheckoutPage() {
     }
     load()
     return () => { mounted = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventId])
 
   const selectedType = useMemo(
@@ -67,6 +71,9 @@ export default function CheckoutPage() {
   )
   const unitPrice = selectedType ? Number(selectedType.price) || 0 : Number(event?.ticket_price ?? 0) || 0
   const estimatedTotal = unitPrice * quantity
+  const maxQuantity = Math.min(20, event?.available_seats ?? 20, selectedType?.remaining ?? 20)
+  const invalidOrder = quantity < 1 || quantity > maxQuantity || !Number.isInteger(quantity) ||
+    (!selectedType && (ticketTypeId != null || ticketTypes.length > 0))
 
   const createRegistration = async () => {
     const payload = { quantity }
@@ -207,11 +214,12 @@ export default function CheckoutPage() {
                 </div>
               )}
 
+              {invalidOrder && <p role="alert">Check your ticket selection and quantity. Up to {maxQuantity} tickets are available.</p>}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <button type="button" className="btn btn-primary btn-block" style={{ padding: '14px 20px' }} onClick={() => finishWithOutcome('success')} disabled={!!processing}>
+                <button type="button" className="btn btn-primary btn-block" style={{ padding: '14px 20px' }} onClick={() => finishWithOutcome('success')} disabled={!!processing || invalidOrder}>
                   {processing === 'Processing demo payment…' ? <><Loader2 size={17} className="animate-spin" /> Processing…</> : <><CheckCircle size={17} /> Complete Payment — {inr(estimatedTotal)} (Demo)</>}
                 </button>
-                <button type="button" className="btn btn-outline btn-block" onClick={() => finishWithOutcome('failed')} disabled={!!processing}>
+                <button type="button" className="btn btn-outline btn-block" onClick={() => finishWithOutcome('failed')} disabled={!!processing || invalidOrder}>
                   <XCircle size={17} /> Simulate failed payment
                 </button>
                 <button type="button" className="btn btn-ghost btn-block" onClick={() => navigate(`/event/${event.id}`)} disabled={!!processing}>
@@ -228,13 +236,14 @@ export default function CheckoutPage() {
             {ticketTypes.length > 0 ? (
               <select
                 id="co-type"
+                disabled={!!processing}
                 className="select"
                 value={ticketTypeId ?? ''}
                 onChange={(e) => setTicketTypeId(Number(e.target.value))}
                 style={{ marginBottom: 16 }}
               >
                 {ticketTypes.map((t) => (
-                  <option key={t.id} value={t.id}>{t.name} — {inr(t.price)}</option>
+                  <option key={t.id} disabled={t.remaining === 0} value={t.id}>{t.name} — {t.remaining === 0 ? 'Sold out' : inr(t.price)}</option>
                 ))}
               </select>
             ) : (
@@ -247,7 +256,8 @@ export default function CheckoutPage() {
               className="input"
               type="number"
               min={1}
-              max={20}
+              max={maxQuantity}
+              disabled={!!processing}
               value={quantity}
               onChange={(e) => setQuantity(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
               style={{ marginBottom: 8 }}

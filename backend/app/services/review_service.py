@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import AppError
-from app.models.event import Event
+from app.models.event import Event, EventStatus
 from app.models.registration import Registration, RegistrationStatus
 from app.models.review import Review
 from app.models.user import User, UserRole
+from app.services.common import commit
 
 
 def _event_or_404(db: Session, event_id: int) -> Event:
     event = db.get(Event, event_id)
-    if event is None:
+    if not event or not event.is_active or event.status != EventStatus.PUBLISHED.value:
         raise AppError("Event not found", status_code=404, code="not_found")
     return event
 
 
-def _payload(db: Session, review: Review) -> dict:
-    user = db.get(User, review.user_id)
+def _payload(review: Review) -> dict:
+    user = review.user
     return {
         "id": review.id,
         "user_id": review.user_id,
@@ -37,11 +38,12 @@ def list_reviews(db: Session, *, event_id: int) -> list[dict]:
     reviews = list(
         db.scalars(
             select(Review)
+            .options(joinedload(Review.user).load_only(User.full_name))
             .where(Review.event_id == event_id)
             .order_by(Review.created_at.desc(), Review.id.desc())
         )
     )
-    return [_payload(db, review) for review in reviews]
+    return [_payload(review) for review in reviews]
 
 
 def review_summary(db: Session, *, event_id: int) -> dict:
@@ -92,9 +94,9 @@ def create_review(db: Session, *, event_id: int, user: User, data) -> dict:
         comment=data.comment,
     )
     db.add(review)
-    db.commit()
+    commit(db, conflict_message="You have already reviewed this event")
     db.refresh(review)
-    return _payload(db, review)
+    return _payload(review)
 
 
 def _review_or_404(db: Session, event_id: int, review_id: int) -> Review:
@@ -116,7 +118,7 @@ def update_review(
         review.comment = data.comment
     db.commit()
     db.refresh(review)
-    return _payload(db, review)
+    return _payload(review)
 
 
 def delete_review(db: Session, *, event_id: int, review_id: int, actor: User) -> None:

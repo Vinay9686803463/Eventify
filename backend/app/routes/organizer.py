@@ -5,10 +5,24 @@ from fastapi.responses import PlainTextResponse
 
 from app.core.dependencies import DatabaseSession, require_roles
 from app.models.user import User, UserRole
-from app.schemas.registration import RegistrationWithTicketsResponse, TicketResponse
+from app.schemas.registration import (
+    RegistrationWithTicketsResponse,
+    TicketResponse,
+    WaitlistResponse,
+)
 from app.services import event_service, registration_service
 
 router = APIRouter(prefix="/organizer", tags=["Organizer"])
+
+
+@router.get("/events/{event_id}/waitlist", response_model=list[WaitlistResponse])
+def event_waitlist(
+    event_id: int,
+    db: DatabaseSession,
+    user: Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.ORGANIZER))],
+):
+    event = event_service.get_event_for_management(db, event_id)
+    return registration_service.list_event_waitlist(db, event=event, actor=user)
 
 
 @router.get(

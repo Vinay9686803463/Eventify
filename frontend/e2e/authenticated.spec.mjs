@@ -2,11 +2,10 @@ import { chromium } from 'playwright';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 
-const BASE = process.env.E2E_BASE_URL || 'http://localhost:5174';
-const FIXTURE_PATH = process.env.E2E_FIXTURE_PATH || '/tmp/opencode/fixture.json';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-const SHOTS = (process.env.E2E_SHOTS_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'screenshots')) + '/';
+const BASE = process.env.E2E_BASE_URL;
+const FIXTURE_PATH = process.env.E2E_FIXTURE_PATH;
+if (new URL(BASE).hostname !== '127.0.0.1' || !process.env.E2E_SHOTS_DIR) throw new Error('Use the isolated harness');
+const SHOTS = process.env.E2E_SHOTS_DIR + '/';
 fs.mkdirSync(SHOTS, { recursive: true });
 const fixture = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'));
 
@@ -271,8 +270,8 @@ await actx.close();
 const octx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
 const opage = await octx.newPage(); watch(opage, 'organizer');
 await opage.goto(`${BASE}/login`);
-await opage.getByLabel(/Email address/i).fill('demo.organizer@example.com');
-await opage.getByLabel(/^Password$/i).fill('DemoOrganizer123!');
+await opage.getByLabel(/Email address/i).fill(fixture.organizer[0]);
+await opage.getByLabel(/^Password$/i).fill(fixture.organizer[1]);
 await opage.getByRole('button', { name: /sign in/i }).click();
 await opage.waitForTimeout(3000);
 check('organizer login', opage.url().includes('/organizer') || (await opage.textContent('body')).includes('Organizer'));
@@ -284,14 +283,16 @@ await opage.getByLabel(/Title \*/i).fill('Browser Test Concert');
 const catSelect = opage.getByLabel(/Category \*/i);
 const catVal = await catSelect.evaluate((s) => { const o = s.options[1]; return o ? o.value : ''; });
 await catSelect.selectOption(catVal);
-await opage.getByLabel(/Starts \*/i).fill('2027-04-10T10:00');
-await opage.getByLabel(/Ends \*/i).fill('2027-04-10T13:00');
+const concertDate = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+await opage.getByLabel(/Starts \*/i).fill(`${concertDate}T10:00`);
+await opage.getByLabel(/Ends \*/i).fill(`${concertDate}T13:00`);
+await opage.locator('#ev-venue').selectOption(String(fixture.venueId));
 await opage.getByLabel(/Capacity \*/i).fill('50');
 await opage.getByLabel(/Ticket price/i).fill('250');
 await opage.locator('#ev-desc').fill('Browser concert description');
 await opage.getByLabel(/Cover image URL/i).fill('/images/event-music.jpg');
 await opage.waitForTimeout(1200);
-check('event image preview shows', await opage.locator('img[alt="Event cover preview"]').isVisible().catch(() => false));
+check('event image preview shows', await opage.locator('img[alt="Event cover preview"]').evaluate(img => img.naturalWidth > 0));
 await opage.screenshot({ path: `${SHOTS}organizer-dashboard.png` }).catch(() => {});
 await opage.locator('form').getByRole('button', { name: /create event/i }).click();
 await opage.waitForTimeout(3000);
@@ -411,8 +412,8 @@ await octx.close(); await actx2.close();
 const adctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, acceptDownloads: true });
 const dpage = await adctx.newPage(); watch(dpage, 'admin');
 await dpage.goto(`${BASE}/login`);
-await dpage.getByLabel(/Email address/i).fill('admin.test@example.com');
-await dpage.getByLabel(/^Password$/i).fill('StrongPass123!');
+await dpage.getByLabel(/Email address/i).fill(fixture.admin[0]);
+await dpage.getByLabel(/^Password$/i).fill(fixture.admin[1]);
 await dpage.getByRole('button', { name: /sign in/i }).click();
 await dpage.waitForTimeout(3000);
 check('admin login -> admin portal', dpage.url().includes('/admin'));
@@ -497,7 +498,8 @@ for (const w of widths) {
   const p = await c.newPage();
   watch(p, `public-${w}`);
   const overflow = {};
-  for (const [name, url] of [['home', '/'], ['explore', '/explore'], ['event', '/event/20'], ['login', '/login']]) {
+  const EVENT_PATH = `/event/${fixture.eventId || 20}`;
+  for (const [name, url] of [['home', '/'], ['explore', '/explore'], ['event', EVENT_PATH], ['login', '/login']]) {
     await p.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
     await p.waitForTimeout(1500);
     overflow[name] = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
@@ -539,8 +541,8 @@ for (const w of [1920, 1440, 1024, 768, 390, 360]) {
   await dashCheck(w, EMAIL, ['NewBrowserPass123', PASS], '/attendee', 'attendee-dashboard');
 }
 for (const w of [390, 360]) {
-  await dashCheck(w, 'demo.organizer@example.com', ['DemoOrganizer123!'], '/organizer', 'organizer-dashboard');
-  await dashCheck(w, 'admin.test@example.com', ['StrongPass123!'], '/admin', 'admin-dashboard');
+  await dashCheck(w, fixture.organizer[0], [fixture.organizer[1]], '/organizer', 'organizer-dashboard');
+  await dashCheck(w, fixture.admin[0], [fixture.admin[1]], '/admin', 'admin-dashboard');
 }
 
 const unexpected = httpErrors.filter(e => !/^attendee: (401 \/api\/v1\/auth\/login|400 \/api\/v1\/auth\/change-password)$|^organizer: 409 \/api\/v1\/events\/\d+\/check-in$/.test(e));

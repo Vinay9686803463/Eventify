@@ -64,6 +64,51 @@ def _token(message, path):
     return match[1]
 
 
+@pytest.mark.parametrize("typed", [False, True])
+def test_waitlist_email_and_inventory(client, db_session, register, captured, typed):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=1, is_free=True)
+    payload = {}
+    if typed:
+        tt = _create_ticket_type(db_session, event.id, price="0.00", quantity=1)
+        payload["ticket_type_id"] = tt.id
+    for address in ("holder@example.com", "next@example.com"):
+        register(email=address)
+    holder = _auth_headers(client, "holder@example.com")
+    next_user = _auth_headers(client, "next@example.com")
+    path = f"/api/v1/events/{event.id}"
+    reg = client.post(path + "/register", json=payload, headers=holder).json()
+    if typed:
+        assert client.get(path + "/ticket-types").json()[0]["remaining"] == 0
+    assert client.post(path + "/waitlist", headers=next_user).status_code == 201
+    assert client.get(path + "/availability", headers=next_user).json()["on_waitlist"]
+    assert not client.get(path + "/availability").json()["on_waitlist"]
+    queue = f"/api/v1/organizer/events/{event.id}/waitlist"
+    assert client.get(queue, headers=next_user).status_code == 403
+    assert (
+        client.get(queue, headers=_auth_headers(client, org.email)).json()[0]["status"]
+        == "waiting"
+    )
+    cancel = f"/api/v1/registrations/{reg['id']}/cancel"
+    for _ in range(2):
+        assert client.post(cancel, headers=holder).status_code == 200
+    assert email_service.wait_for_pending_emails()
+    (message,) = [m for m in captured if "Waitlist update" in str(m["Subject"])]
+    assert str(message["To"]) == "next@example.com"
+    for body in _parts(message):
+        assert event.title in body
+        assert (f"/event/{event.id}" if typed else "/attendee?section=bookings") in body
+    if typed:
+        assert client.get(path + "/ticket-types").json()[0]["remaining"] == 1
+        assert client.post(
+            path + "/register", headers=next_user, json=payload
+        ).is_success
+    assert not client.get(path + "/availability", headers=next_user).json()[
+        "on_waitlist"
+    ]
+    assert len(client.get("/api/v1/tickets/me", headers=next_user).json()) == 1
+
+
 def test_password_reset_email_sent_with_generic_endpoint_response(
     client, db_session, register, login, captured
 ):

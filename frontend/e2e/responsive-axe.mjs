@@ -34,16 +34,14 @@ async function openSection(page, section) {
   await page.locator('.db-overlay').waitFor({ state: 'hidden' });
   await page.locator(section === 'QR Scanner' ? '#scan-event' : '.db-panel-title').first().waitFor();
 }
-// test accounts: attendee via register API, organizer seeded, admin promoted in prep step
+if (![BASE, API].every(url => new URL(url).hostname === '127.0.0.1')) throw new Error('Use the isolated harness');
+const fixture = JSON.parse(readFileSync(process.env.E2E_FIXTURE_PATH, 'utf8'));
 const tokens = scannerOnly ? {
   organizer: await login(...readFileSync(process.env.E2E_ORGANIZER_FILE, 'utf8').trim().split(/\r?\n/)),
 } : {
-  attendee: await login('resp.attendee@example.com', 'StrongPass123!').catch(async () => {
-    await fetch(`${API}/auth/register`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ full_name: 'Responsive Attendee', email: 'resp.attendee@example.com', password: 'StrongPass123!' }) });
-    return login('resp.attendee@example.com', 'StrongPass123!');
-  }),
-  organizer: await login('demo.organizer@example.com', 'DemoOrganizer123!'),
-  admin: await login('admin.test@example.com', 'StrongPass123!'),
+  attendee: await login(...fixture.attendee),
+  organizer: await login(...fixture.organizer),
+  admin: await login(...fixture.admin),
 };
 const pages = [
   ['attendee', tokens.attendee, '/attendee', null],
@@ -52,11 +50,17 @@ const pages = [
 ].filter(([, token]) => token);
 const widths = [1920, 1440, 1024, 768, 390, 360];
 const failures = [];
+function monitor(page, role) {
+  page.on('pageerror', error => failures.push(`browser error: ${role} ${error.name}`));
+  page.on('console', m => { if (m.type() === 'error') failures.push(`console error: ${role}`); });
+  page.on('response', r => { if (r.status() >= 400) failures.push(`HTTP ${r.status()}: ${role}`); });
+  page.on('requestfailed', r => { if (r.failure()?.errorText !== 'net::ERR_ABORTED') failures.push(`network error: ${role}`); });
+}
 for (const w of widths) {
   for (const [role, tok, url, section] of pages) {
     const ctx = await browser.newContext({ viewport: { width: w, height: 900 } });
     const page = await ctx.newPage();
-    page.on('pageerror', error => failures.push(`browser error: ${role} ${w}px ${error.name}`));
+    monitor(page, `${role} ${w}px`);
     await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
     await page.evaluate(([a, r]) => { localStorage.setItem('token', a); if (r) localStorage.setItem('refresh_token', r); }, [tok.access_token, tok.refresh_token]);
     await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
@@ -127,6 +131,7 @@ for (const w of widths) {
 for (const [role, tok, url, section] of pages) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
+  monitor(page, role);
   await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
   await page.evaluate(([a, r]) => { localStorage.setItem('token', a); if (r) localStorage.setItem('refresh_token', r); }, [tok.access_token, tok.refresh_token]);
   await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
@@ -136,7 +141,7 @@ for (const [role, tok, url, section] of pages) {
   const serious = results.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious');
   console.log(`axe ${role}${section ? '/' + section : ''}: violations=${results.violations.length} serious/critical=${serious.length} ${serious.map((v) => v.id).join(',')}`);
   for (const v of results.violations) console.log('  -', v.id, v.impact, JSON.stringify(v.nodes?.[0]?.html || '').slice(0, 160));
-  if (serious.length) failures.push(`axe-${role}`);
+  if (results.violations.length) failures.push(`axe-${role}`);
   await ctx.close();
 }
 await browser.close();

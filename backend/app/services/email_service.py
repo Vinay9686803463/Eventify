@@ -351,6 +351,24 @@ def _event_location(event) -> str:
     return f"{location} and online" if kind == "hybrid" else location
 
 
+def send_waitlist_email(
+    *, user, title: str, event_id: int, message: str, choose: bool
+) -> bool:
+    path = f"/event/{event_id}" if choose else "/attendee?section=bookings"
+    intro = f"{title}: {message}"
+    return _enqueue(
+        to_email=user.email,
+        first_name=user.full_name,
+        subject=f"Waitlist update — {title}",
+        heading="Waitlist update",
+        intro=intro,
+        text_intro=intro,
+        button_label="View event" if choose else "View my bookings",
+        button_url=frontend_url() + path,
+        footnote="No real payment has been taken.",
+    )
+
+
 def send_booking_email(*, user, registration, event, confirmed: bool) -> bool:
     """Booking outcome email (best-effort; in-app notification is primary)."""
     when = _event_when(event)

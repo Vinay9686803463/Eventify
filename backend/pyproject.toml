@@ -2,7 +2,7 @@
 line-length = 88
 target-version = "py312"
 # cSpell:ignore venv
-extend-exclude = [".venv", ".venv-backup", "migrations"]
+extend-exclude = [".venv", ".venv-backup"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

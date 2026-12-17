@@ -143,6 +143,7 @@ def get_event(
     response_model=EventDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Create an event",
+    dependencies=[Depends(rate_limit_api)],
     description=(
         "Organizers create draft events owned by themselves. Organizer "
         "ownership, featured status and publication state are assigned by the "
@@ -277,6 +278,7 @@ def cancel_event(
     "/events/{event_id}/status",
     response_model=EventDetail,
     summary="Moderate an event status",
+    dependencies=[Depends(rate_limit_api)],
     description="Administrators may set any valid event status.",
     responses=merge(
         BAD_REQUEST,
@@ -313,9 +315,8 @@ def change_event_status(
     summary="Get registration availability",
     responses=merge(NOT_FOUND),
 )
-def event_availability(event_id: int, db: DatabaseSession):
-    event_service.get_event(db, event_id)
-    return registration_service.get_event_availability(db, event_id)
+def event_availability(event_id: int, db: DatabaseSession, user: OptionalUser):
+    return registration_service.get_event_availability(db, event_id, user=user)
 
 
 @router.get(

@@ -1,10 +1,12 @@
-// Run against a disposable, same-origin preview with the fixtures in docs/UI_ACCESSIBILITY_AUDIT.md.
+// Run against the disposable preview created by scripts/e2e_harness.py.
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { AxeBuilder } from '@axe-core/playwright'
 
 const base = new URL(process.env.E2E_BASE_URL)
+const api = new URL(process.env.E2E_API_URL || '/api/v1', base)
+assert.equal(api.hostname, '127.0.0.1', 'Use a loopback API')
 assert.equal(base.hostname, '127.0.0.1', 'Use a loopback preview')
 const fixture = JSON.parse(readFileSync(process.env.E2E_UI_FIXTURE, 'utf8'))
 const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM_PATH, chromiumSandbox: true })
@@ -70,6 +72,7 @@ async function section(page, label) {
 
 async function matrix(width, theme, axe) {
   const prefix = `${width}px ${theme}`
+  const affected = process.argv.includes('--affected')
   async function check(page, name) {
     await settle(page)
     views++
@@ -92,25 +95,45 @@ async function matrix(width, theme, axe) {
     if (problems.length) failures.push(`${prefix} ${name}: ${problems.join(', ')}`)
     if (axe) await audit(page, `${prefix} ${name}`)
   }
-  const guest = await open('guest', width, theme)
-  for (const path of ['/', '/explore', '/explore?view=categories', '/login', '/register', '/forgot-password', '/reset-password', '/verify-email', '/unauthorized', '/not-found']) {
-    await guest.goto(path, { waitUntil: 'domcontentloaded' })
-    await check(guest, path)
+  if (!affected) {
+    const guest = await open('guest', width, theme)
+    for (const path of ['/', '/explore', '/explore?view=categories', '/login', '/register', '/forgot-password', '/reset-password', '/verify-email', '/unauthorized', '/not-found']) {
+      await guest.goto(path, { waitUntil: 'domcontentloaded' })
+      await check(guest, path)
+    }
+    await guest.context().close()
   }
-  await guest.context().close()
   for (const [role, names] of Object.entries(sections)) {
     const page = await open(role, width, theme)
     await page.goto(`/${role}`, { waitUntil: 'domcontentloaded' })
     await page.locator('.db-stats-grid').first().waitFor()
-    await check(page, `${role} overview`)
+    if (!affected) await check(page, `${role} overview`)
     for (const name of names) {
+      if (affected && !['My Bookings', 'Ticket Management', 'Registrations', 'Attendees', 'Categories & Venues', 'User Management', 'Analytics'].includes(name)) continue
       await section(page, name)
       const picker = page.locator('#reg-event, #admin-event-select, #ticket-event, #scan-event')
       if (await picker.count()) await picker.selectOption(String(fixture.eventId))
       if (name === 'User Management' || name === 'Organizers') await page.locator('.db-table tbody tr').first().waitFor()
+      if (name === 'Analytics') await page.locator('.recharts-wrapper svg').first().waitFor()
+      if (name === 'Create Event') await page.locator('#ev-title').waitFor()
+      if (name === 'Attendees') await page.locator('summary').click()
       await check(page, `${role} ${name}`)
     }
     if (role === 'attendee') {
+      if (affected) {
+        const buyer = await open('buyer', width, theme)
+        await buyer.goto(`/event/${fixture.fullId}`)
+        await buyer.getByRole('button', { name: 'Join waitlist' }).waitFor()
+        await check(buyer, 'Sold-out event')
+        await buyer.context().close()
+        if (width === 360) {
+          await page.goto(`/booking-confirmation/${fixture.registrationId}`)
+          await page.locator('.booking-row').first().waitFor()
+          await check(page, 'Confirmation')
+        }
+        await page.context().close()
+        continue
+      }
       for (const path of ['/attendee/profile', `/booking-confirmation/${fixture.registrationId}`, `/event/${fixture.eventId}`]) {
         await page.goto(path, { waitUntil: 'domcontentloaded' })
         await page.getByRole('heading', { level: 1 }).waitFor()
@@ -164,7 +187,7 @@ async function interactions(theme) {
   await focused(guest, '.mobile-toggle')
 
   // Exercise multiple real API pages even on a small seeded catalogue.
-  const catalogue = await guest.request.get('/api/v1/events?status=published&page_size=100')
+  const catalogue = await guest.request.get(`${api}/events?status=published&page_size=100`)
   const { items, total } = await catalogue.json()
   assert.ok(total > 12 && total === items.length, 'Use a seeded, isolated catalogue of 13–100 events')
   await guest.route('**/api/v1/events?*', route => {
@@ -188,6 +211,7 @@ async function interactions(theme) {
   await guest.getByLabel('Date', { exact: true }).selectOption('today')
   await guest.getByRole('button', { name: 'Apply filters' }).click()
   await guest.waitForURL('**/explore?date=today')
+  await guest.locator('.results-count').filter({ hasText: /^\d+ events? found/ }).waitFor()
   await settle(guest)
   assert.deepEqual(await guest.locator('.event-card-title').allTextContents(), today.slice(0, 12).map(e => e.title))
   await guest.unroute('**/api/v1/events?*')
@@ -306,9 +330,11 @@ async function interactions(theme) {
 }
 
 try {
-  for (const role of Object.keys(sections)) {
-    const [email, password] = fixture[role]
-    const res = await fetch(new URL('/api/v1/auth/login', base), {
+  const roles = Object.keys(sections)
+  if (process.argv.includes('--affected')) roles.push('buyer')
+  for (const role of roles) {
+    const [email, password] = fixture[role === 'buyer' ? 'guest' : role]
+    const res = await fetch(`${api}/auth/login`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }), redirect: 'error',
     })
@@ -323,7 +349,8 @@ try {
       await interactions(theme)
       continue
     }
-    for (const width of (process.env.E2E_WIDTHS || '1440,768,360').split(',').map(Number)) {
+    const widths = process.argv.includes('--affected') ? '1440,768,360' : process.env.E2E_WIDTHS || '1440,768,360'
+    for (const width of widths.split(',').map(Number)) {
       await matrix(width, theme, !process.argv.includes('--layout-only'))
     }
   }

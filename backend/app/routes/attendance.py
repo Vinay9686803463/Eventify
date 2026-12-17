@@ -13,7 +13,7 @@ from app.core.api_responses import (
     merge,
 )
 from app.core.dependencies import DatabaseSession, require_roles
-from app.core.rate_limit import rate_limit
+from app.core.rate_limit import rate_limit_api
 from app.models.user import User, UserRole
 from app.schemas.attendance import (
     AttendanceRecord,
@@ -35,7 +35,7 @@ router = APIRouter(prefix="/events/{event_id}", tags=["Attendance"])
     responses=merge(
         BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED
     ),
-    dependencies=[Depends(rate_limit)],
+    dependencies=[Depends(rate_limit_api)],
 )
 def verify_ticket(
     event_id: int,
@@ -55,7 +55,7 @@ def verify_ticket(
     responses=merge(
         BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED
     ),
-    dependencies=[Depends(rate_limit)],
+    dependencies=[Depends(rate_limit_api)],
 )
 def check_in(
     event_id: int,
@@ -75,7 +75,7 @@ def check_in(
     responses=merge(
         BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED
     ),
-    dependencies=[Depends(rate_limit)],
+    dependencies=[Depends(rate_limit_api)],
 )
 def manual_check_in(
     event_id: int,

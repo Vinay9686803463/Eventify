@@ -35,6 +35,7 @@ def main():
         query={"host": str(socket_dir), "port": str(port)},
     )
     os.environ.update(
+        APP_ENV="test",
         DATABASE_URL=str(db_url),
         EVENTIFY_JWT_SECRET=secrets.token_hex(32),
         EVENTIFY_QR_SECRET=secrets.token_hex(32),
@@ -91,7 +92,9 @@ def main():
     email_service._send_smtp = capture
     settings.email_provider = "smtp"
     app.title = "Eventify isolated mail preview"
-    uvicorn.run(app, host=api.hostname, port=api.port, access_log=False)
+    uvicorn.run(
+        app, host=api.hostname, port=api.port, access_log=False, proxy_headers=False
+    )
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from app.core.api_responses import (
     merge,
 )
 from app.core.dependencies import AdminUser, CurrentUser, DatabaseSession, require_roles
-from app.core.rate_limit import rate_limit
+from app.core.rate_limit import rate_limit, rate_limit_api
 from app.models.user import User, UserRole
 from app.schemas.auth import (
     AdminUserUpdate,
@@ -132,6 +132,7 @@ def profile(user: CurrentUser):
 @router.post(
     "/logout",
     summary="Log out (client discards tokens)",
+    dependencies=[Depends(rate_limit_api)],
     description=(
         "Stateless JWT logout: the server acknowledges and the client "
         "must discard its access/refresh tokens. Refresh tokens are "
@@ -156,6 +157,7 @@ def admin_check(user: Annotated[User, Depends(require_roles(UserRole.ADMIN))]):
     "/me",
     response_model=UserResponse,
     summary="Update my profile",
+    dependencies=[Depends(rate_limit_api)],
     responses=merge(UNAUTHORIZED, VALIDATION),
 )
 def update_my_profile(data: ProfileUpdate, db: DatabaseSession, user: CurrentUser):
@@ -201,6 +203,7 @@ def list_users(
     "/users/{user_id}",
     response_model=UserResponse,
     summary="Update a user (admin only)",
+    dependencies=[Depends(rate_limit_api)],
     responses=merge(UNAUTHORIZED, FORBIDDEN, NOT_FOUND, VALIDATION),
 )
 def update_user(

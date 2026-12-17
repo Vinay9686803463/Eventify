@@ -4,7 +4,7 @@ import {
   BarChart3, Building, Calendar, CreditCard, Download, Folder, Home,
  Search, Settings, Shield, Star, Ticket, Trash2, Users,
 } from 'lucide-react'
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import DashboardChart from '../../components/ui/DashboardChart'
 import DashboardLayout from '../../components/layout/DashboardLayout'
 import useDashboardSection from '../../components/layout/useDashboardSection'
 import TableScroll from '../../components/ui/TableScroll'
@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../../context/AuthContext'
 import { formatEventDate, getEventLocation, normalizeList } from '../../utils/eventUtils'
 
+const emptyVenue = { name: '', address: '', city: '', country: 'India', capacity: '' }
 const NAV = [
   { key: 'overview', label: 'Overview', icon: Home },
   { key: 'users', label: 'User Management', icon: Users },
@@ -224,8 +225,10 @@ export default function AdminDashboard() {
   // categories form
   const [catName, setCatName] = useState('')
   const [catDesc, setCatDesc] = useState('')
+  const [categoryId, setCategoryId] = useState(null)
+  const resetCategory = () => { setCategoryId(null); setCatName(''); setCatDesc('') }
   // venues form
-  const [venueForm, setVenueForm] = useState({ name: '', address: '', city: '', country: 'India', capacity: '' })
+  const [venueForm, setVenueForm] = useState(emptyVenue)
   // event-scoped panels
   const [selectedEventId, setSelectedEventId] = useState('')
   const [eventRows, setEventRows] = useState([])
@@ -253,7 +256,7 @@ export default function AdminDashboard() {
       const [evRes, catRes, venueRes, usersRes] = await Promise.allSettled([
         organizerApi.allEvents(),
         categoriesApi.list({ include_inactive: true }),
-        venuesApi.list(),
+        venuesApi.list({ include_inactive: true }),
         adminApi.users({ page_size: 1 }),
       ])
       if (!mounted) return
@@ -346,13 +349,13 @@ export default function AdminDashboard() {
   const stats = useMemo(() => ({
     events: eventData?.length ?? '—',
     categories: categoryData?.filter(c => c.is_active).length ?? '—',
-    venues: venueData?.length ?? '—',
+    venues: venueData?.filter(v => v.is_active).length ?? '—',
     users: usersTotal,
     revenue: Number(paymentsData.revenue_total || 0),
   }), [eventData, categoryData, venueData, usersTotal, paymentsData])
 
   const categoryChart = useMemo(() => {
-    const counts = {}
+    const counts = Object.create(null)
     for (const ev of eventData ?? []) {
       const name = ev.category?.name || ev.category_name || 'Uncategorized'
       counts[name] = (counts[name] || 0) + 1
@@ -380,16 +383,22 @@ export default function AdminDashboard() {
     }
   }
 
-  const createCategory = async (e) => {
+  const saveCategory = async (e) => {
     e.preventDefault()
+    setBusyId('save-category')
+    setNotice('')
     try {
-      await categoriesApi.create({ name: catName.trim(), description: catDesc.trim() || null })
-      setCatName(''); setCatDesc('')
-      setNotice('Category created.')
+      const payload = { name: catName.trim(), description: catDesc.trim() || null }
+      if (categoryId) await categoriesApi.update(categoryId, payload)
+      else await categoriesApi.create(payload)
+      resetCategory()
+      setNotice(categoryId ? 'Category updated.' : 'Category created.')
       refresh()
     } catch (err) {
-      const msg = err?.response?.data?.detail || 'Could not create category.'
-      setError(typeof msg === 'string' ? msg : 'Could not create category.')
+      const msg = err?.response?.data?.detail
+      setError(typeof msg === 'string' ? msg : 'Could not save category.')
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -406,6 +415,7 @@ export default function AdminDashboard() {
     setBusyId(`cat-${cat.id}`)
     try {
       await categoriesApi.remove(cat.id)
+      if (categoryId === cat.id) resetCategory()
       setConfirmKey('')
       setNotice(`Category "${cat.name}" updated (deactivated if still referenced by events).`)
       refresh()
@@ -416,22 +426,48 @@ export default function AdminDashboard() {
     }
   }
 
-  const createVenue = async (e) => {
+  const saveVenue = async (e) => {
     e.preventDefault()
+    setBusyId('save-venue')
+    setNotice('')
     try {
-      await venuesApi.create({
+      const payload = {
         name: venueForm.name.trim(),
         address: venueForm.address.trim(),
         city: venueForm.city.trim(),
         country: venueForm.country.trim() || 'India',
         capacity: Number(venueForm.capacity),
-      })
-      setVenueForm({ name: '', address: '', city: '', country: 'India', capacity: '' })
-      setNotice('Venue created.')
+      }
+      if (venueForm.id) await venuesApi.update(venueForm.id, payload)
+      else await venuesApi.create(payload)
+      setVenueForm(emptyVenue)
+      setNotice(venueForm.id ? 'Venue updated.' : 'Venue created.')
       refresh()
     } catch (err) {
-      const msg = err?.response?.data?.detail || 'Could not create venue.'
-      setError(typeof msg === 'string' ? msg : 'Could not create venue.')
+      const msg = err?.response?.data?.detail
+      setError(typeof msg === 'string' ? msg : 'Could not save venue.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const changeVenue = async (venue, remove = false) => {
+    setBusyId(`venue-${venue.id}`)
+    setNotice('')
+    try {
+      if (remove) {
+        await venuesApi.remove(venue.id)
+        if (venueForm.id === venue.id) setVenueForm(emptyVenue)
+        setNotice('Venue deleted or deactivated if still in use.')
+      } else {
+        await venuesApi.update(venue.id, { is_active: !venue.is_active })
+      }
+      setConfirmKey('')
+      refresh()
+    } catch {
+      setError('Could not update venue.')
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -602,6 +638,10 @@ export default function AdminDashboard() {
                           <td><span className={`db-badge ${c.is_active === false ? 'red' : 'green'}`}>{c.is_active === false ? 'inactive' : 'active'}</span></td>
                           <td>
                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => {
+                                setCategoryId(c.id); setCatName(c.name); setCatDesc(c.description || '')
+                                document.getElementById('new-cat')?.focus()
+                              }}>Edit</button>
                               <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => toggleCategory(c)}>{c.is_active === false ? 'Activate' : 'Deactivate'}</button>
                               <ConfirmButtons
                                 label={<><Trash2 size={13} /> Delete</>}
@@ -619,16 +659,17 @@ export default function AdminDashboard() {
                   </table>
                 </TableScroll>
               )}
-              <form onSubmit={createCategory} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
+              <form onSubmit={saveCategory} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
                 <div>
-                  <label className="field-label" htmlFor="new-cat">New category</label>
+                  <label className="field-label" htmlFor="new-cat">{categoryId ? 'Category name' : 'New category'}</label>
                   <input id="new-cat" className="input" required value={catName} onChange={(e) => setCatName(e.target.value)} placeholder="e.g. Comedy" />
                 </div>
                 <div style={{ flex: '1 1 260px' }}>
                   <label className="field-label" htmlFor="new-cat-desc">Description</label>
                   <input id="new-cat-desc" className="input" value={catDesc} onChange={(e) => setCatDesc(e.target.value)} />
                 </div>
-                <button type="submit" className="db-btn db-btn-primary db-btn-sm">Add category</button>
+                <button type="submit" disabled={busyId != null} className="db-btn db-btn-primary db-btn-sm">{categoryId ? 'Save category' : 'Add category'}</button>
+                {categoryId && <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={resetCategory}>Cancel edit</button>}
               </form>
             </div>
           </div>
@@ -641,7 +682,7 @@ export default function AdminDashboard() {
               ) : (
                 <TableScroll label="Venues">
                   <table className="db-table">
-                    <thead><tr><th>Name</th><th>City</th><th>Capacity</th><th>Status</th></tr></thead>
+                    <thead><tr><th>Name</th><th>City</th><th>Capacity</th><th>Status</th><th>Actions</th></tr></thead>
                     <tbody>
                       {venues.map((v) => (
                         <tr key={v.id}>
@@ -649,18 +690,30 @@ export default function AdminDashboard() {
                           <td className="db-table-muted">{v.city}</td>
                           <td>{v.capacity}</td>
                           <td><span className={`db-badge ${v.is_active === false ? 'red' : 'green'}`}>{v.is_active === false ? 'inactive' : 'active'}</span></td>
+                          <td><div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => {
+                              setVenueForm(v)
+                              document.getElementById('v-name')?.focus()
+                            }}>Edit</button>
+                            <button type="button" disabled={busyId != null} className="db-btn db-btn-outline db-btn-sm" onClick={() => changeVenue(v)}>{v.is_active ? 'Deactivate' : 'Activate'}</button>
+                            <ConfirmButtons label="Delete" confirming={confirmKey === `venue-${v.id}`}
+                              onAsk={() => setConfirmKey(`venue-${v.id}`)} onCancel={() => setConfirmKey('')}
+                              onConfirm={() => changeVenue(v, true)} busy={busyId != null} />
+                          </div></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </TableScroll>
               )}
-              <form onSubmit={createVenue} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
+              <form onSubmit={saveVenue} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 20 }}>
                 <div><label className="field-label" htmlFor="v-name">Name</label><input id="v-name" className="input" required value={venueForm.name} onChange={(e) => setVenueForm((f) => ({ ...f, name: e.target.value }))} /></div>
                 <div><label className="field-label" htmlFor="v-addr">Address</label><input id="v-addr" className="input" required value={venueForm.address} onChange={(e) => setVenueForm((f) => ({ ...f, address: e.target.value }))} /></div>
                 <div><label className="field-label" htmlFor="v-city">City</label><input id="v-city" className="input" required value={venueForm.city} onChange={(e) => setVenueForm((f) => ({ ...f, city: e.target.value }))} /></div>
                 <div><label className="field-label" htmlFor="v-cap">Capacity</label><input id="v-cap" className="input" type="number" min="1" required value={venueForm.capacity} onChange={(e) => setVenueForm((f) => ({ ...f, capacity: e.target.value }))} /></div>
-                <button type="submit" className="db-btn db-btn-primary db-btn-sm">Add venue</button>
+                <div><label className="field-label" htmlFor="v-country">Country</label><input id="v-country" className="input" required value={venueForm.country} onChange={(e) => setVenueForm((f) => ({ ...f, country: e.target.value }))} /></div>
+                <button type="submit" disabled={busyId != null} className="db-btn db-btn-primary db-btn-sm">{venueForm.id ? 'Save venue' : 'Add venue'}</button>
+                {venueForm.id && <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setVenueForm(emptyVenue)}>Cancel edit</button>}
               </form>
             </div>
           </div>
@@ -875,18 +928,7 @@ export default function AdminDashboard() {
             {categoryChart.length === 0 ? (
               <Empty icon={BarChart3} title="No chart data" text="Events by category will chart here once events exist." />
             ) : (
-              <div style={{ width: '100%', height: 300 }}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={categoryChart}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="name" stroke="var(--text-muted)" tick={{ fontSize: 11 }} />
-                    <YAxis stroke="var(--text-muted)" allowDecimals={false} />
-                    <Tooltip contentStyle={{ background: 'var(--surface)' }} />
-                    <Legend />
-                    <Bar dataKey="events" fill="var(--primary)" name="Events" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              <DashboardChart data={categoryChart} field="events" label="Events" />
             )}
           </div>
         </div>

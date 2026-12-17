@@ -19,7 +19,7 @@ from app.schemas.event import (
     SortOrder,
 )
 from app.schemas.pagination import Page, PaginationParams
-from app.services import email_service
+from app.services import email_service, registration_service
 from app.services.common import (
     as_aware,
     commit,
@@ -435,8 +435,10 @@ def update_event(
     if "category_id" in changes:
         _validate_category(db, changes["category_id"])
 
-    if "venue_id" in changes:
-        _validate_venue(db, changes["venue_id"])
+    if "venue_id" in changes or "capacity" in changes:
+        venue = _validate_venue(db, changes.get("venue_id", event.venue_id))
+        if venue and changes.get("capacity", event.capacity) > venue.capacity:
+            raise invalid("Event capacity cannot exceed venue capacity")
 
     start = as_aware(changes.get("start_datetime", event.start_datetime))
     end = as_aware(changes.get("end_datetime", event.end_datetime))
@@ -483,18 +485,13 @@ def update_event(
         meeting_url,
     )
 
+    increased_capacity = changes.get("capacity", event.capacity) > event.capacity
     if "capacity" in changes:
         capacity = changes["capacity"]
         sold = event.capacity - event.available_seats
 
         if capacity < sold:
             raise conflict("Capacity cannot be less than already registered seats")
-
-        venue_id = changes.get("venue_id", event.venue_id)
-        venue = _validate_venue(db, venue_id)
-
-        if venue is not None and capacity > venue.capacity:
-            raise invalid("Event capacity cannot exceed venue capacity")
 
         event.available_seats = event.available_seats + (capacity - event.capacity)
 
@@ -507,7 +504,12 @@ def update_event(
 
         setattr(event, field, value)
 
-    commit(db, conflict_message="An event with this slug already exists")
+    if increased_capacity:
+        db.flush()
+        registration_service.promote_waitlist(db, event_id=event.id)
+    registration_service.commit_inventory(
+        db, conflict_message="An event with this slug already exists"
+    )
 
     return _reload(db, event.id)
 
@@ -606,7 +608,7 @@ def change_event_status(
 
 
 def delete_event(db: Session, *, event_id: int, user: User) -> None:
-    event = get_event_for_management(db, event_id)
+    event = get_event_for_management(db, event_id, for_update=True)
     _ensure_can_manage(user, event)
 
     if event.status == EventStatus.COMPLETED.value:
@@ -617,6 +619,10 @@ def delete_event(db: Session, *, event_id: int, user: User) -> None:
         cancel_event(db, event_id=event_id, user=user)
         return
 
+    if db.scalar(
+        select(Registration.id).where(Registration.event_id == event.id).limit(1)
+    ):
+        raise conflict("Events with bookings must be retained")
     db.delete(event)
     commit(db, conflict_message="Could not delete the event")
 

@@ -59,7 +59,7 @@ def create_app() -> FastAPI:
         response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
         # HTML is never served by this API; keep responses non-cacheable by default.
         response.headers.setdefault("Cache-Control", "no-store")
-        if request.url.scheme == "https":
+        if request.url.scheme == "https" or settings.app_env == "production":
             response.headers.setdefault(
                 "Strict-Transport-Security",
                 "max-age=31536000; includeSubDomains",

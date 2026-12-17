@@ -178,6 +178,19 @@ export default function AttendeeDashboard() {
     }
   }
 
+  const resumePayment = async (registration) => {
+    setCancelBusyId(registration.id)
+    try {
+      await registrationsApi.payDemo(registration.id, 'success')
+      setRefreshKey(k => k + 1)
+    } catch (err) {
+      const detail = err.response?.data?.detail
+      setError(typeof detail === 'string' ? detail : 'Could not complete demo payment. Check My Bookings and retry.')
+    } finally {
+      setCancelBusyId(null)
+    }
+  }
+
   const renderCancelAction = (r) => {
     if (r.status === 'cancelled' || r.status === 'expired') {
       return <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>—</span>
@@ -193,6 +206,9 @@ export default function AttendeeDashboard() {
     }
     return (
       <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+        {r.status === 'pending' && r.event_status === 'published' && (
+          <button type="button" className="db-btn db-btn-primary db-btn-sm" disabled={cancelBusyId != null} onClick={() => resumePayment(r)}>Complete demo payment</button>
+        )}
         <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => downloadReceipt(r)}>Receipt</button>
         {r.tickets?.some(ticket => ticket.status === 'checked_in')
           ? <span className="db-table-muted">Checked in</span>

@@ -349,6 +349,106 @@ def test_cancellation_promotes_a_returning_waitlisted_attendee(
     assert client.get(f"{path}/availability").json()["available_seats"] == 0
 
 
+def test_capacity_increase_promotes_in_order_and_keeps_history(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    host = _auth_headers(client, org.email)
+    event = _create_published_event(db_session, org.id, capacity=1)
+    path = f"/api/v1/events/{event.id}"
+    people = []
+    for name in ("holder", "disabled", "first", "last"):
+        address = f"{name}@example.com"
+        account = register(email=address).json()
+        people.append(_auth_headers(client, address))
+        if name == "disabled":
+            inactive = db_session.get(User, account["id"])
+    assert (
+        client.post(f"{path}/register", json={}, headers=people[0]).status_code == 201
+    )
+    for person in people[1:]:
+        assert client.post(f"{path}/waitlist", headers=person).status_code == 201
+    assert client.delete(f"{path}/waitlist", headers=people[0]).status_code == 404
+    inactive.is_active = False
+    db_session.commit()
+    for _ in range(2):
+        response = client.patch(path, headers=host, json={"capacity": 2})
+        assert response.status_code == 200
+        assert response.json()["available_seats"] == 0
+    assert len(client.get("/api/v1/tickets/me", headers=people[2]).json()) == 1
+    assert not client.get("/api/v1/tickets/me", headers=people[3]).json()
+    assert client.get(f"{path}/availability", headers=people[3]).json()["on_waitlist"]
+    assert client.post(f"{path}/cancel", headers=host).is_success
+    assert client.delete(path, headers=host).status_code == 409
+    assert (
+        client.get("/api/v1/tickets/me", headers=people[2]).json()[0]["event_status"]
+        == "cancelled"
+    )
+
+
+def test_closed_tiers_do_not_enable_base_price_or_waitlist(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=3)
+    ticket = _create_ticket_type(db_session, event.id, price="25", quantity=1)
+    host = _auth_headers(client, org.email)
+    register()
+    user = _auth_headers(client, "customer@example.com")
+    path = f"/api/v1/events/{event.id}"
+    tier = f"{path}/ticket-types/{ticket.id}"
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    for patch in ({"is_active": False}, {"is_active": True, "sales_start": tomorrow}):
+        assert client.patch(tier, json=patch, headers=host).status_code == 200
+        stock = client.get(path + "/availability").json()
+        assert stock["requires_ticket_type"] and not stock["is_registration_open"]
+        assert not stock["waitlist_enabled"]
+        assert client.post(path + "/waitlist", headers=user).status_code == 409
+        assert client.post(path + "/register", json={}, headers=user).status_code == 422
+        assert (
+            client.post(
+                path + "/register", json={"ticket_type_id": ticket.id}, headers=user
+            ).status_code
+            == 409
+        )
+    assert client.patch(tier, json={"sales_start": None}, headers=host).is_success
+    assert client.get(path + "/availability").json()["available_seats"] == 1
+    reserve = client.post(
+        path + "/register", json={"ticket_type_id": ticket.id}, headers=user
+    )
+    assert reserve.status_code == 201
+    assert Decimal(reserve.json()["total_amount"]) == 25
+    assert client.get(path + "/availability").json()["available_seats"] == 0
+    assert not client.get(path + "/availability", headers=user).json()[
+        "waitlist_enabled"
+    ]
+    assert client.get(path + "/availability").json()["waitlist_enabled"]
+    assert client.patch(tier, json={"quantity": 2}, headers=host).is_success
+    assert client.get(path + "/availability").json()["available_seats"] == 1
+
+
+def test_invalid_or_overflowing_orders_do_not_reserve_seats(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    event = _create_published_event(
+        db_session, org.id, capacity=20, is_free=False, base_price="50000000.00"
+    )
+    register()
+    user = _auth_headers(client, "customer@example.com")
+    path = f"/api/v1/events/{event.id}"
+    for data in [{"quantity": q} for q in (True, -1, 0, 1.5, "1", 21, 2)] + [
+        {"total_amount": 1},
+        {"status": "confirmed"},
+        {"user_id": org.id},
+    ]:
+        assert (
+            client.post(path + "/register", json=data, headers=user).status_code == 422
+        )
+    assert client.get(path + "/availability").json()["available_seats"] == 20
+    assert client.get("/api/v1/registrations/me", headers=user).json() == []
+
+
 def test_expired_payment_attempt_offers_seat_to_waitlist(client, db_session, register):
     org = _make_organizer(db_session)
     event = _create_published_event(

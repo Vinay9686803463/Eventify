@@ -75,3 +75,75 @@ def test_cors_origins_no_loopback_alias_for_production_origin():
         FRONTEND_URL="https://eventify.example.com",
     )
     assert settings.cors_origins == ["https://eventify.example.com"]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "*",
+        "http://external.example",
+        "https://host.example/path",
+        "https://*.example",
+        "https://account@host.example",
+        "https://host.example?key=test",
+    ],
+)
+def test_invalid_extra_origins_rejected(origin):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, CORS_ORIGINS=f"https://app.example,{origin}")
+
+
+def _production(**changes):
+    config = {
+        "APP_ENV": "production",
+        "DATABASE_URL": "postgresql://db.example/eventify?sslmode=require",
+        "FRONTEND_BASE_URL": "https://app.example",
+        "CORS_ORIGINS": "https://app.example",
+        "AUTH_RATE_LIMIT_ENABLED": True,
+        "API_RATE_LIMIT_ENABLED": True,
+        "DEBUG": False,
+    }
+    return Settings(_env_file=None, **(config | changes))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"DEBUG": True},
+        {"DATABASE_URL": "postgresql://db.example/app?sslmode=disable"},
+        {"DATABASE_URL": "postgresql://db.example/app?sslmode=disable&sslmode=require"},
+        {"FRONTEND_BASE_URL": "http://127.0.0.1:3000"},
+        {"CORS_ORIGINS": "https://localhost:1234"},
+        {"JWT_ALGORITHM": "none"},
+        {"AUTH_RATE_LIMIT_ENABLED": False},
+        {"API_RATE_LIMIT_ENABLED": False},
+        {"EVENTIFY_QR_SECRET": "short"},
+    ],
+)
+def test_unsafe_production_configuration_rejected(invalid):
+    with pytest.raises(ValidationError):
+        _production(**invalid)
+
+
+def test_production_origin_boundary(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import main
+
+    monkeypatch.setattr(main, "settings", _production())
+    with TestClient(main.create_app(), base_url="https://api.example") as client:
+        for origin in ("https://app.example", "https://app.example.evil", "null"):
+            headers = {
+                "Origin": origin,
+                "Access-Control-Request-Method": "PATCH",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            }
+            preflight = client.options("/api/v1/auth/me", headers=headers)
+            denied = client.get("/api/v1/auth/me", headers={"Origin": origin})
+            assert denied.status_code == 401
+            assert "max-age=" in denied.headers["strict-transport-security"]
+            assert denied.headers["www-authenticate"] == "Bearer"
+            expected = origin if origin == "https://app.example" else None
+            assert preflight.status_code == (200 if expected else 400)
+            for r in (preflight, denied):
+                assert r.headers.get("access-control-allow-origin") == expected

@@ -97,6 +97,21 @@ def test_qr_verify_and_checkin_flow(client, db_session):
 
     denied = client.get(f"/api/v1/tickets/{ticket_id}/qr", headers=other_h)
     assert denied.status_code == 403
+    ticket_list = f"/api/v1/organizer/events/{event['id']}/tickets"
+    assert client.get(ticket_list, headers=att_h).status_code == 403
+    assert [t["id"] for t in client.get(ticket_list, headers=org_h).json()] == [
+        ticket_id
+    ]
+    download = f"/api/v1/tickets/{ticket_id}/download"
+    for headers in (org_h, other_h):
+        assert client.get(download, headers=headers).status_code == 403
+    for fmt, signature in [("png", b"\x89PNG\r\n\x1a\n"), ("svg", b"<svg")]:
+        image = client.get(download, params={"format": fmt}, headers=att_h)
+        assert image.status_code == 200
+        assert signature in image.content
+        assert image.headers["Cache-Control"] == "no-store"
+        assert image.headers["Content-Disposition"].endswith(f'.{fmt}"')
+    assert client.get(download + "?format=html", headers=att_h).status_code == 422
 
     verify = client.post(
         f"/api/v1/events/{event['id']}/tickets/verify",
@@ -114,6 +129,7 @@ def test_qr_verify_and_checkin_flow(client, db_session):
         headers=org_h,
     )
     assert checkin.status_code == 200, checkin.text
+    assert client.get(download, headers=att_h).status_code == 409
 
     dup = client.post(
         f"/api/v1/events/{event['id']}/check-in",
@@ -221,6 +237,49 @@ def test_closed_event_rejects_qr_and_manual_checkin(client, db_session, cancelle
         reason = "Event is cancelled" if cancelled else "not within the check-in window"
         assert reason in result.json()["detail"]
     assert client.get(f"{path}/attendance", headers=org).json() == []
+
+
+def test_late_admission_void_and_superseded_ticket_rejected(
+    client, db_session, monkeypatch
+):
+    from app.services import attendance_service
+
+    _mk_user(db_session, "door@example.com", "organizer")
+    _mk_user(db_session, "visitor@example.com", "attendee")
+    host = _login(client, "door@example.com")
+    attendee = _login(client, "visitor@example.com")
+    event, tier = _seed_event(client, db_session, host)
+    path = f"/api/v1/events/{event['id']}"
+
+    def book():
+        payload = {"ticket_type_id": tier["id"]}
+        result = client.post(path + "/register", json=payload, headers=attendee)
+        assert result.status_code == 201
+        return result.json()
+
+    booking = book()
+    ticket_id = booking["tickets"][0]["id"]
+    qr = f"/api/v1/tickets/{ticket_id}/qr"
+    token = client.get(qr, headers=attendee).json()["qr_token"]
+    checkins = [
+        ("/check-in", {"qr_token": token}),
+        ("/check-in/manual", {"ticket_id": ticket_id}),
+    ]
+    with monkeypatch.context() as clock:
+        late = datetime.now(UTC) + timedelta(days=1)
+        clock.setattr(attendance_service, "_utcnow", lambda: late)
+        for route, data in checkins:
+            denied = client.post(path + route, json=data, headers=host)
+            assert denied.status_code == 409 and "window" in denied.json()["detail"]
+    cancel = f"/api/v1/registrations/{booking['id']}/cancel"
+    assert client.post(cancel, headers=attendee).status_code == 200
+    assert client.get(qr, headers=attendee).status_code == 409
+    for route, data in checkins:
+        assert client.post(path + route, json=data, headers=host).status_code == 409
+    assert book()["registration_number"] != booking["registration_number"]
+    rejected = client.post(path + "/check-in", json={"qr_token": token}, headers=host)
+    assert rejected.status_code in (404, 409)
+    assert not client.get(path + "/attendance", headers=host).json()
 
 
 def test_other_organizer_cannot_verify_or_admit_ticket(client, db_session):

@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import AppError
@@ -47,21 +48,30 @@ def list_favorites(db: Session, *, user: User) -> list[dict]:
 
 def add_favorite(db: Session, *, user: User, event_id: int) -> dict:
     event = db.get(Event, event_id)
-    if event is None:
+    if not event or not event.is_active or event.status != EventStatus.PUBLISHED.value:
         raise AppError("Event not found", status_code=404, code="not_found")
 
-    existing = db.scalar(
+    lookup = (
         select(Favorite)
         .options(joinedload(Favorite.event))
         .where(Favorite.user_id == user.id, Favorite.event_id == event_id)
     )
+    existing = db.scalar(lookup)
     if existing is not None:
         return _favorite_payload(existing)
 
     favorite = Favorite(user_id=user.id, event_id=event_id)
     favorite.event = event
     db.add(favorite)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent identical requests can both pass the first lookup.
+        db.rollback()
+        winner = db.scalar(lookup)
+        if winner is None:
+            raise
+        return _favorite_payload(winner)
     db.refresh(favorite)
     return _favorite_payload(favorite)
 
