@@ -132,6 +132,7 @@ def test_resend_provider_reuses_message_id_as_idempotency_key(monkeypatch):
         text_intro="i",
     )
     from app.services.resend import send
+
     send(msg)
     send(msg)
     assert len(captured) == 2

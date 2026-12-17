@@ -42,6 +42,7 @@ def test_trusted_proxy_hops_invalid_falls_back_to_peer(monkeypatch):
     req = _request("76.76.21.21", ["not-an-ip, 76.76.21.21"])
     assert rate_limit._client_ip(req) == "76.76.21.21"
 
+
 def test_trusted_proxy_hops_vercel_overwritten_single_client_ip(monkeypatch):
     monkeypatch.setattr(settings, "trusted_proxies_raw", "")
     monkeypatch.setattr(settings, "trusted_proxy_hops", 1)
