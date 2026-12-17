@@ -27,8 +27,6 @@ def _engine_options(database_url: str) -> dict:
     options: dict = {
         "pool_pre_ping": True,
         "hide_parameters": True,
-        # Recycle before Neon/serverless idle disconnects; keep modest.
-        "pool_recycle": 300,
     }
 
     # Psycopg supports a connect timeout; SQLite's DBAPI does not.
@@ -47,6 +45,8 @@ def _engine_options(database_url: str) -> dict:
         else:
             options.update(
                 {
+                    # Recycle before Neon/serverless idle disconnects; keep modest.
+                    "pool_recycle": 300,
                     "pool_size": settings.db_pool_size,
                     "max_overflow": settings.db_max_overflow,
                     # Fail fast instead of hanging until the frontend 15s abort.

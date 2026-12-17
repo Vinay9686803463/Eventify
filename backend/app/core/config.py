@@ -68,8 +68,12 @@ class Settings(BaseSettings):
     # Transactional email (SMTP). Provider stays "none" (graceful no-op)
     # until a real SMTP relay is configured in production.
     email_provider: str = Field(default="none", alias="EMAIL_PROVIDER")
+    # HTTPS email APIs (e.g. Resend) work on serverless hosts that block
+    # outbound SMTP ports. SMTP remains fully supported for local/VM hosting.
+    resend_api_key: str | None = Field(default=None, alias="RESEND_API_KEY", repr=False)
     # Serverless runtimes may freeze background threads after the response.
-    # Enable inline delivery for Vercel/serverless deployments.
+    # Enable inline delivery for Vercel/serverless SMTP deployments. HTTPS
+    # providers are always delivered inline and ignore this flag.
     email_inline_delivery: bool = Field(default=False, alias="EMAIL_INLINE_DELIVERY")
     smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
     smtp_port: int = Field(default=587, ge=1, le=65535, alias="SMTP_PORT")
@@ -217,8 +221,8 @@ class Settings(BaseSettings):
     @classmethod
     def validate_email_provider(cls, value: str) -> str:
         normalized = value.strip().lower()
-        if normalized not in ("none", "smtp"):
-            raise ValueError("EMAIL_PROVIDER must be 'none' or 'smtp'")
+        if normalized not in ("none", "smtp", "resend"):
+            raise ValueError("EMAIL_PROVIDER must be 'none', 'smtp' or 'resend'")
         return normalized
 
     @model_validator(mode="after")
@@ -282,10 +286,20 @@ class Settings(BaseSettings):
         return password.replace(" ", "") if self.gmail_smtp else password
 
     def email_configuration_errors(self) -> list[str]:
-        """Do not break application startup when optional SMTP is unavailable."""
+        """Do not break application startup when optional email is unavailable."""
         errors = []
+        if self.email_provider == "resend":
+            if not (self.resend_api_key or "").strip():
+                errors.append("Set RESEND_API_KEY.")
+            try:
+                mailbox(self.resolved_from_email or "")
+            except ValueError:
+                errors.append(
+                    "Set EMAIL_FROM_ADDRESS (or SMTP_FROM_EMAIL) to a valid mailbox."
+                )
+            return errors
         if self.email_provider != "smtp":
-            errors.append("Set EMAIL_PROVIDER=smtp to enable delivery.")
+            errors.append("Set EMAIL_PROVIDER=smtp or EMAIL_PROVIDER=resend.")
         if not self.smtp_host or any(c.isspace() for c in self.smtp_host):
             errors.append("Set SMTP_HOST.")
         if not (self.smtp_use_tls or self.smtp_use_ssl):
@@ -322,7 +336,9 @@ class Settings(BaseSettings):
 
     @property
     def email_configured(self) -> bool:
-        return self.email_provider == "smtp" and not self.email_configuration_errors()
+        return self.email_provider in {"smtp", "resend"} and not (
+            self.email_configuration_errors()
+        )
 
     @property
     def trusted_proxies(self) -> list[IPv4Network | IPv6Network]:

@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
-from app.services import smtp
+from app.services import resend, smtp
 from app.services.common import as_aware
 from app.services.smtp import send as _send_smtp
 from app.utils.email import mailbox
@@ -61,9 +61,9 @@ class DeliveryQueue:
                 message = self._pending.popleft()
                 self._sending = True
             try:
-                _send_smtp(message)
+                _send(message)
             except Exception as exc:
-                logger.warning("Email delivery failed: %s", smtp.failure_reason(exc))
+                logger.warning("Email delivery failed: %s", _failure_reason(exc))
             finally:
                 del message
                 with self._condition:
@@ -111,41 +111,64 @@ def is_configured() -> bool:
     return settings.email_configured
 
 
+def _send(message: EmailMessage) -> None:
+    if settings.email_provider == "resend":
+        resend.send(message)
+        return
+    _send_smtp(message)
+
+
+def _failure_reason(exc: Exception) -> str:
+    if settings.email_provider == "resend":
+        return resend.failure_reason(exc)
+    return smtp.failure_reason(exc)
+
+
 def _enqueue(**fields) -> bool:
     if settings.email_provider == "none":
         return False
     try:
         if not is_configured():
-            logger.warning("Email skipped: invalid SMTP configuration; run --check")
+            logger.warning("Email skipped: invalid email configuration; run --check")
             return False
-        return outbox.submit(_build(**fields))
+        message = _build(**fields)
+        # Serverless deployments (Vercel) can freeze background threads after
+        # the response. HTTPS providers (Resend) are delivered inline too.
+        if settings.email_inline_delivery or settings.email_provider == "resend":
+            try:
+                _send(message)
+                return True
+            except Exception as exc:
+                logger.warning("Email delivery failed: %s", _failure_reason(exc))
+                return False
+        return outbox.submit(message)
     except Exception:
         logger.warning("Email preparation or queue submission failed")
         return False
 
 
 def send_test_email(*, to_email: str) -> bool:
-    """Send one explicit test email synchronously. Returns True on SMTP acceptance."""
+    """Send one explicit test email synchronously. Returns True on acceptance."""
     if not is_configured():
         raise RuntimeError("Email is not configured")
+    provider_label = "Resend" if settings.email_provider == "resend" else "SMTP"
     message = _build(
         to_email=to_email,
         first_name="there",
-        subject="Eventify SMTP test",
+        subject=f"Eventify {provider_label} test",
         heading="Eventify email test",
         intro=(
-            "This is a one-time test message confirming Eventify SMTP "
-            "configuration. If you received this, SMTP connectivity and "
-            "authentication are working."
+            f"This is a one-time test message confirming Eventify {provider_label} "
+            "configuration. If you received this, email delivery is working."
         ),
         button_label="Open Eventify",
         button_url=frontend_url(),
         footnote=(
             "No action is required. This message was sent by an explicit admin test."
         ),
-        text_intro="This is a one-time Eventify SMTP test message.",
+        text_intro=f"This is a one-time Eventify {provider_label} test message.",
     )
-    _send_smtp(message)
+    _send(message)
     return True
 
 
