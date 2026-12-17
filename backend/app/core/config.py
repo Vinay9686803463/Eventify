@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     # Transactional email (SMTP). Provider stays "none" (graceful no-op)
     # until a real SMTP relay is configured in production.
     email_provider: str = Field(default="none", alias="EMAIL_PROVIDER")
+    # Serverless runtimes may freeze background threads after the response.
+    # Enable inline delivery for Vercel/serverless deployments.
+    email_inline_delivery: bool = Field(default=False, alias="EMAIL_INLINE_DELIVERY")
     smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
     smtp_port: int = Field(default=587, ge=1, le=65535, alias="SMTP_PORT")
     smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME", repr=False)
@@ -93,6 +96,10 @@ class Settings(BaseSettings):
     db_pool_timeout_seconds: int = Field(
         default=15, ge=1, le=60, alias="DB_POOL_TIMEOUT_SECONDS"
     )
+    # Serverless deployments (e.g. Vercel) should avoid holding pooled
+    # connections across frozen invocations. Use Neon's pooled endpoint and
+    # enable this to use SQLAlchemy NullPool.
+    db_null_pool: bool = Field(default=False, alias="DB_NULL_POOL")
 
     qr_signing_secret: str | None = Field(
         default=None,

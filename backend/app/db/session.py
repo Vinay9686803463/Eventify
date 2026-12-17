@@ -4,6 +4,7 @@ from collections.abc import Generator
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
@@ -32,21 +33,26 @@ def _engine_options(database_url: str) -> dict:
 
     # Psycopg supports a connect timeout; SQLite's DBAPI does not.
     if database_url.startswith("postgresql"):
-        options.update(
-            {
-                "pool_size": settings.db_pool_size,
-                "max_overflow": settings.db_max_overflow,
-                # Fail fast instead of hanging until the frontend 15s abort.
-                "pool_timeout": settings.db_pool_timeout_seconds,
-                "connect_args": {
-                    "connect_timeout": 10,
-                    # NOTE: do not pass statement_timeout via startup
-                    # "options" — Neon's pooled endpoint rejects it
-                    # ("unsupported startup parameter"). It is applied
-                    # per-transaction with SET LOCAL below instead.
-                },
-            }
-        )
+        options["connect_args"] = {
+            "connect_timeout": 10,
+            # NOTE: do not pass statement_timeout via startup
+            # "options" — Neon's pooled endpoint rejects it
+            # ("unsupported startup parameter"). It is applied
+            # per-transaction with SET LOCAL below instead.
+        }
+        if settings.db_null_pool:
+            # Serverless (Vercel): no persistent pool across frozen invocations.
+            # Use Neon's connection pooler endpoint for best results.
+            options["poolclass"] = NullPool
+        else:
+            options.update(
+                {
+                    "pool_size": settings.db_pool_size,
+                    "max_overflow": settings.db_max_overflow,
+                    # Fail fast instead of hanging until the frontend 15s abort.
+                    "pool_timeout": settings.db_pool_timeout_seconds,
+                }
+            )
 
     return options
 
