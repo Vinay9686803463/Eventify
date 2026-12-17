@@ -87,3 +87,45 @@ def test_email_endpoints_limit_requests_per_route(client, register, login, monke
         second = client.post(url, json=data, headers=headers)
         assert second.status_code == 429
         assert int(second.headers["retry-after"]) >= 1
+
+
+def test_api_write_endpoint_returns_429_when_rate_limited(
+    client, register, monkeypatch
+):
+    monkeypatch.setattr(rate_limit_module.settings, "api_rate_limit_enabled", True)
+    monkeypatch.setattr(
+        rate_limit_module,
+        "api_rate_limiter",
+        SlidingWindowRateLimiter(max_attempts=1, window_seconds=60),
+    )
+    register(email="rateapi@example.com")
+    # Use favorites (auth required) as a representative API-rate-limited write.
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "rateapi@example.com", "password": "StrongPassword123"},
+    ).json()
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    first = client.post("/api/v1/favorites/999999", headers=headers)
+    second = client.post("/api/v1/favorites/999999", headers=headers)
+    assert first.status_code in (404, 201)
+    assert second.status_code == 429
+    assert second.json()["code"] == "rate_limited"
+
+
+def test_api_rate_limit_uses_x_forwarded_for(client, register, monkeypatch):
+    monkeypatch.setattr(rate_limit_module.settings, "api_rate_limit_enabled", True)
+    monkeypatch.setattr(
+        rate_limit_module,
+        "api_rate_limiter",
+        SlidingWindowRateLimiter(max_attempts=1, window_seconds=60),
+    )
+    register(email="xff@example.com")
+    token = client.post(
+        "/api/v1/auth/login",
+        json={"email": "xff@example.com", "password": "StrongPassword123"},
+    ).json()["access_token"]
+    h1 = {"Authorization": f"Bearer {token}", "X-Forwarded-For": "1.2.3.4"}
+    h2 = {"Authorization": f"Bearer {token}", "X-Forwarded-For": "5.6.7.8"}
+    assert client.post("/api/v1/favorites/999999", headers=h1).status_code in (404, 201)
+    # different forwarded IP should get its own bucket
+    assert client.post("/api/v1/favorites/999999", headers=h2).status_code in (404, 201)

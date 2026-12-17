@@ -53,7 +53,7 @@ def _verify_argon2_hash(plain_password: str, hashed_password: str) -> bool:
 def _verify_werkzeug_hash(plain_password: str, hashed_password: str) -> bool:
     try:
         return check_password_hash(hashed_password, plain_password)
-    except TypeError, ValueError:  # pragma: no cover - malformed hashes
+    except (TypeError, ValueError):  # pragma: no cover - malformed hashes
         logger.warning("Unrecognised legacy password hash format")
         return False
 

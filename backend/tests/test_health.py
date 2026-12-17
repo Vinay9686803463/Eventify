@@ -44,3 +44,41 @@ def test_cors_preflight_rejects_unknown_origin(client):
     )
 
     assert "access-control-allow-origin" not in response.headers
+
+
+def test_readiness_reports_database_ok(client):
+    response = client.get("/api/v1/health/ready")
+    assert response.status_code == 200
+    assert response.json()["database"] == "ok"
+
+
+def test_readiness_reports_unavailable_database(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import main
+
+    class BadSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *_a, **_k):
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr("app.api.v1.health.SessionLocal", lambda: BadSession())
+    with TestClient(main.app) as c:
+        response = c.get("/api/v1/health/ready")
+    assert response.status_code == 503
+    assert response.json()["status"] == "degraded"
+
+
+def test_security_headers_present(client):
+    response = client.get("/api/v1/health")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "camera=(self)" in response.headers["permissions-policy"]
+    assert response.headers["cross-origin-opener-policy"] == "same-origin"
+    assert response.headers["cache-control"] == "no-store"

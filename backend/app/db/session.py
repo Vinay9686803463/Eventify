@@ -75,7 +75,7 @@ if settings.database_url.startswith("postgresql"):
         # cparams may carry port as int or string
         try:
             port = int(cparams.get("port") or 5432)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             port = 5432
         ipv4 = _resolve_ipv4(host, port)
         if not ipv4:
