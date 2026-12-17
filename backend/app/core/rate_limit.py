@@ -1,21 +1,25 @@
-"""In-process sliding-window rate limiting foundation.
+"""Sliding-window rate limiting.
 
-The limiter is intentionally dependency-free. It is suitable for a single
-Uvicorn worker and for tests. Deployments with multiple workers should swap
-the storage for a shared backend (for example Redis) while keeping the same
-``rate_limit`` dependency interface.
+Default store is in-process memory (single worker / local dev). Production
+serverless can use Upstash Redis REST for distributed limits. When Upstash is
+selected, Redis errors fail closed (429/503) rather than silently bypassing.
 """
 
+import logging
 import math
 import threading
 import time
+import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from ipaddress import IPv6Address, ip_address
 
+import httpx
 from fastapi import HTTPException, Request, status
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 _MAX_TRACKED_KEYS = 10_000
 
@@ -67,13 +71,119 @@ class SlidingWindowRateLimiter:
             self._events.popitem(last=False)
 
 
-auth_rate_limiter = SlidingWindowRateLimiter(
+_UPSTASH_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retry_after = window
+  if #oldest >= 2 then
+    retry_after = tonumber(oldest[2]) + window - now
+  end
+  if retry_after < 0 then retry_after = 0 end
+  return retry_after
+end
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, math.floor(window + 1000))
+return 0
+"""
+
+
+@dataclass
+class UpstashSlidingWindowRateLimiter:
+    max_attempts: int
+    window_seconds: float
+    prefix: str = "rl"
+
+    def _key(self, key: str) -> str:
+        return f"{self.prefix}:{key}"
+
+    def hit(self, key: str, *, now: float | None = None) -> float | None:
+        url = (settings.upstash_redis_rest_url or "").rstrip("/")
+        token = settings.upstash_redis_rest_token or ""
+        if not url or not token:
+            # Misconfiguration: fail closed.
+            logger.error("Upstash rate limit store selected but not configured")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service unavailable. Please try again later.",
+            )
+        now_ms = int((time.time() if now is None else now) * 1000)
+        window_ms = int(self.window_seconds * 1000)
+        member = f"{now_ms}:{uuid.uuid4().hex}"
+        payload = [
+            "EVAL",
+            _UPSTASH_SLIDING_WINDOW_LUA,
+            1,
+            self._key(key),
+            now_ms,
+            window_ms,
+            self.max_attempts,
+            member,
+        ]
+        try:
+            resp = httpx.post(
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                json=payload,
+                timeout=5.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except HTTPException:
+            raise
+        except Exception:
+            logger.warning("Upstash rate limit check failed; failing closed")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service unavailable. Please try again later.",
+            ) from None
+
+        result = data.get("result") if isinstance(data, dict) else None
+        try:
+            retry_after_ms = float(result)
+        except (TypeError, ValueError):
+            logger.warning("Upstash rate limit returned invalid result; failing closed")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate limiting service unavailable. Please try again later.",
+            ) from None
+        if retry_after_ms <= 0:
+            return None
+        return retry_after_ms / 1000.0
+
+    def reset(self) -> None:
+        # No-op: distributed store is not cleared by tests; memory used in tests.
+        return None
+
+
+def _build_limiter(*, max_attempts: int, window_seconds: float, prefix: str):
+    if settings.rate_limit_store == "upstash":
+        return UpstashSlidingWindowRateLimiter(
+            max_attempts=max_attempts,
+            window_seconds=window_seconds,
+            prefix=prefix,
+        )
+    return SlidingWindowRateLimiter(
+        max_attempts=max_attempts,
+        window_seconds=window_seconds,
+    )
+
+
+auth_rate_limiter = _build_limiter(
     max_attempts=settings.auth_rate_limit_attempts,
     window_seconds=settings.auth_rate_limit_window_seconds,
+    prefix="auth",
 )
-api_rate_limiter = SlidingWindowRateLimiter(
+api_rate_limiter = _build_limiter(
     max_attempts=settings.api_rate_limit_attempts,
     window_seconds=settings.api_rate_limit_window_seconds,
+    prefix="api",
 )
 
 
@@ -91,6 +201,8 @@ def _client_ip(request: Request) -> str:
 
     Run Uvicorn with --no-proxy-headers so it preserves the actual socket peer.
     Stop at the nearest untrusted address, ignoring all user-controlled prefixes.
+    For dynamic-proxy platforms (Vercel), TRUSTED_PROXY_HOPS trusts N rightmost
+    XFF hops when no trusted CIDR matches the peer.
     """
     peer = request.client.host if request.client else "unknown"
     try:
@@ -98,16 +210,33 @@ def _client_ip(request: Request) -> str:
     except ValueError:
         return peer
     networks = settings.trusted_proxies
-    if not any(addr in net for net in networks):
+    if any(addr in net for net in networks):
+        for header in reversed(request.headers.getlist("x-forwarded-for")):
+            for hop in reversed(header.split(",")):
+                try:
+                    candidate = _address(hop)
+                except ValueError:
+                    return str(addr)
+                if not any(candidate in net for net in networks):
+                    return str(candidate)
         return str(addr)
-    for header in reversed(request.headers.getlist("x-forwarded-for")):
-        for hop in reversed(header.split(",")):
+
+    hops = settings.trusted_proxy_hops
+    if hops > 0:
+        values: list[str] = []
+        for header in request.headers.getlist("x-forwarded-for"):
+            for hop in header.split(","):
+                hop = hop.strip()
+                if hop:
+                    values.append(hop)
+        if values:
+            # Trust N rightmost hops added by platform proxies; client is the one
+            # just before those trusted hops.
+            index = max(0, len(values) - hops)
             try:
-                candidate = _address(hop)
+                return str(_address(values[index]))
             except ValueError:
                 return str(addr)
-            if not any(candidate in net for net in networks):
-                return str(candidate)
     return str(addr)
 
 

@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import anyio
 import pytest
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -261,6 +261,63 @@ def test_concurrent_limit_and_expiry():
     assert attempts.count(None) == 5
     assert attempts.count(10) == 95
     assert limiter.hit("one", now=10) is None
+
+
+def test_upstash_rate_limit_allows_and_blocks(monkeypatch):
+    monkeypatch.setattr(rate_limit_module.settings, "rate_limit_store", "upstash")
+    monkeypatch.setattr(
+        rate_limit_module.settings,
+        "upstash_redis_rest_url",
+        "https://example.upstash.io",
+    )
+    monkeypatch.setattr(rate_limit_module.settings, "upstash_redis_rest_token", "token")
+    limiter = rate_limit_module.UpstashSlidingWindowRateLimiter(2, 60, prefix="test")
+
+    class R:
+        def __init__(self, result):
+            self._result = result
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"result": self._result}
+
+    calls = iter([0, 0, 5000])
+    monkeypatch.setattr(rate_limit_module.httpx, "post", lambda *a, **k: R(next(calls)))
+    assert limiter.hit("k") is None
+    assert limiter.hit("k") is None
+    blocked = limiter.hit("k")
+    assert blocked is not None and 0 < blocked <= 5
+
+
+def test_upstash_rate_limit_fails_closed_when_unavailable(monkeypatch):
+    monkeypatch.setattr(rate_limit_module.settings, "rate_limit_store", "upstash")
+    monkeypatch.setattr(
+        rate_limit_module.settings,
+        "upstash_redis_rest_url",
+        "https://example.upstash.io",
+    )
+    monkeypatch.setattr(rate_limit_module.settings, "upstash_redis_rest_token", "token")
+    limiter = rate_limit_module.UpstashSlidingWindowRateLimiter(2, 60, prefix="test")
+
+    def boom(*a, **k):
+        raise rate_limit_module.httpx.ConnectError("nope")
+
+    monkeypatch.setattr(rate_limit_module.httpx, "post", boom)
+    with pytest.raises(HTTPException) as exc:
+        limiter.hit("k")
+    assert exc.value.status_code == 503
+
+
+def test_upstash_requires_config(monkeypatch):
+    monkeypatch.setattr(rate_limit_module.settings, "rate_limit_store", "upstash")
+    monkeypatch.setattr(rate_limit_module.settings, "upstash_redis_rest_url", "")
+    monkeypatch.setattr(rate_limit_module.settings, "upstash_redis_rest_token", "")
+    limiter = rate_limit_module.UpstashSlidingWindowRateLimiter(2, 60, prefix="test")
+    with pytest.raises(HTTPException) as exc:
+        limiter.hit("k")
+    assert exc.value.status_code == 503
 
 
 def test_sensitive_writes_are_throttled_before_data_changes(client, monkeypatch):

@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     frontend_base_url: str | None = Field(default=None, alias="FRONTEND_BASE_URL")
     cors_origins_raw: str = Field(default="", alias="CORS_ORIGINS")
     trusted_proxies_raw: str = Field(default="", alias="TRUSTED_PROXIES")
+    # For platforms with dynamic proxy IPs (e.g. Vercel), trust this many
+    # rightmost XFF hops. 0 disables. Use 1 on Vercel unless a known proxy CIDR
+    # is configured in TRUSTED_PROXIES.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5, alias="TRUSTED_PROXY_HOPS")
 
     # In-process rate limiting foundation. For multiple workers this should
     # be replaced by a shared store (for example Redis).
@@ -156,6 +160,17 @@ class Settings(BaseSettings):
     )
     api_rate_limit_window_seconds: int = Field(
         default=60, ge=1, le=3600, alias="API_RATE_LIMIT_WINDOW_SECONDS"
+    )
+    # "memory" is process-local (dev/single worker). "upstash" uses Upstash
+    # Redis REST for distributed serverless rate limiting.
+    rate_limit_store: Literal["memory", "upstash"] = Field(
+        default="memory", alias="RATE_LIMIT_STORE"
+    )
+    upstash_redis_rest_url: str | None = Field(
+        default=None, alias="UPSTASH_REDIS_REST_URL", repr=False
+    )
+    upstash_redis_rest_token: str | None = Field(
+        default=None, alias="UPSTASH_REDIS_REST_TOKEN", repr=False
     )
 
     @field_validator("database_url")
@@ -225,8 +240,24 @@ class Settings(BaseSettings):
             raise ValueError("EMAIL_PROVIDER must be 'none', 'smtp' or 'resend'")
         return normalized
 
+    @field_validator("rate_limit_store")
+    @classmethod
+    def validate_rate_limit_store(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("memory", "upstash"):
+            raise ValueError("RATE_LIMIT_STORE must be 'memory' or 'upstash'")
+        return normalized
+
     @model_validator(mode="after")
     def validate_production(self):
+        if self.rate_limit_store == "upstash" and not (
+            (self.upstash_redis_rest_url or "").strip()
+            and (self.upstash_redis_rest_token or "").strip()
+        ):
+            raise ValueError(
+                "RATE_LIMIT_STORE=upstash requires UPSTASH_REDIS_REST_URL "
+                "and UPSTASH_REDIS_REST_TOKEN"
+            )
         if self.app_env != "production":
             return self
         if (
