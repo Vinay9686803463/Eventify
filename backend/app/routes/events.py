@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.core.api_responses import (
     BAD_REQUEST,
@@ -19,6 +19,7 @@ from app.core.dependencies import (
     OptionalUser,
     OrganizerUser,
 )
+from app.core.rate_limit import rate_limit_api
 from app.schemas.event import (
     EventCreate,
     EventDetail,
@@ -177,6 +178,7 @@ def create_event(
         "``is_featured``."
     ),
     responses=merge(_EVENT_DETAIL_ERRORS, RATE_LIMITED),
+    dependencies=[Depends(rate_limit_api)],
 )
 def update_event(
     event_id: int,
@@ -211,6 +213,7 @@ def update_event(
         CONFLICT,
         RATE_LIMITED,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def delete_event(
     event_id: int,
@@ -232,6 +235,7 @@ def delete_event(
         CONFLICT,
         RATE_LIMITED,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def publish_event(
     event_id: int,
@@ -256,6 +260,7 @@ def publish_event(
         CONFLICT,
         RATE_LIMITED,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def cancel_event(
     event_id: int,
@@ -352,6 +357,7 @@ def list_ticket_types(
         CONFLICT,
         VALIDATION,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def create_ticket_type(
     event_id: int,
@@ -380,6 +386,7 @@ def create_ticket_type(
         CONFLICT,
         VALIDATION,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def update_ticket_type(
     event_id: int,
@@ -415,6 +422,7 @@ def update_ticket_type(
         VALIDATION,
         RATE_LIMITED,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def register_for_event(
     event_id: int,
@@ -441,6 +449,7 @@ def register_for_event(
         CONFLICT,
         VALIDATION,
     ),
+    dependencies=[Depends(rate_limit_api)],
 )
 def join_waitlist(
     event_id: int,
@@ -459,6 +468,7 @@ def join_waitlist(
     response_model=MessageResponse,
     summary="Leave an event waitlist",
     responses=merge(UNAUTHORIZED, NOT_FOUND),
+    dependencies=[Depends(rate_limit_api)],
 )
 def leave_waitlist(
     event_id: int,

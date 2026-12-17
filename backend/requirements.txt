@@ -1,4 +1,4 @@
-# cSpell:ignore anyio certifi cffi dnspython fastapi httpcore httpx httptools idna iniconfig pluggy psycopg pwdlib
+# cSpell:ignore anyio certifi cffi dnspython dotenv fastapi httpcore httpx httptools idna iniconfig pluggy psycopg pwdlib pycparser pydantic pygments pytest setuptools starlette uvicorn uvloop watchfiles Werkzeug
 alembic==1.20.1
 annotated-doc==0.0.7
 annotated-types==0.8.0

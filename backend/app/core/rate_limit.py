@@ -72,25 +72,54 @@ auth_rate_limiter = SlidingWindowRateLimiter(
     max_attempts=settings.auth_rate_limit_attempts,
     window_seconds=settings.auth_rate_limit_window_seconds,
 )
+api_rate_limiter = SlidingWindowRateLimiter(
+    max_attempts=settings.api_rate_limit_attempts,
+    window_seconds=settings.api_rate_limit_window_seconds,
+)
 
 
-def _client_key(request: Request) -> str:
-    client = request.client.host if request.client else "unknown"
-    return f"{request.url.path}:{client}"
+def _client_key(request: Request, scope: str) -> str:
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    client = forwarded or (request.client.host if request.client else "unknown")
+    return f"{scope}:{request.method}:{request.url.path}:{client}"
+
+
+def _enforce(
+    request: Request,
+    *,
+    enabled: bool,
+    limiter: SlidingWindowRateLimiter,
+    scope: str,
+    detail: str,
+) -> None:
+    if not enabled:
+        return
+    retry_after = limiter.hit(_client_key(request, scope))
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+        )
 
 
 def rate_limit(request: Request) -> None:
     """FastAPI dependency that rate-limits authentication endpoints."""
-    if not settings.auth_rate_limit_enabled:
-        return
+    _enforce(
+        request,
+        enabled=settings.auth_rate_limit_enabled,
+        limiter=auth_rate_limiter,
+        scope="auth",
+        detail="Too many authentication attempts. Please try again later.",
+    )
 
-    retry_after = auth_rate_limiter.hit(_client_key(request))
 
-    if retry_after is not None:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many authentication attempts. Please try again later.",
-            headers={
-                "Retry-After": str(max(1, math.ceil(retry_after))),
-            },
-        )
+def rate_limit_api(request: Request) -> None:
+    """FastAPI dependency for public/authenticated write endpoints."""
+    _enforce(
+        request,
+        enabled=settings.api_rate_limit_enabled,
+        limiter=api_rate_limiter,
+        scope="api",
+        detail="Too many requests. Please try again later.",
+    )

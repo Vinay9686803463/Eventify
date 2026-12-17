@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
 from app.core.api_responses import NOT_FOUND, merge
 from app.core.dependencies import CurrentUser, DatabaseSession
+from app.core.rate_limit import rate_limit_api
 from app.schemas.favorites import FavoriteResponse, NotificationResponse
 from app.services import user_features_service
 
@@ -22,6 +23,7 @@ def my_favorites(db: DatabaseSession, user: CurrentUser):
     response_model=FavoriteResponse,
     summary="Save an event as favorite (idempotent)",
     responses=merge(NOT_FOUND),
+    dependencies=[Depends(rate_limit_api)],
 )
 def add_favorite(event_id: int, db: DatabaseSession, user: CurrentUser):
     return user_features_service.add_favorite(db, user=user, event_id=event_id)
@@ -31,6 +33,7 @@ def add_favorite(event_id: int, db: DatabaseSession, user: CurrentUser):
     "/favorites/{event_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove an event from favorites (idempotent)",
+    dependencies=[Depends(rate_limit_api)],
 )
 def remove_favorite(event_id: int, db: DatabaseSession, user: CurrentUser):
     user_features_service.remove_favorite(db, user=user, event_id=event_id)
@@ -52,6 +55,7 @@ def my_notifications(db: DatabaseSession, user: CurrentUser):
 @notifications_router.post(
     "/read-all",
     summary="Mark all my notifications as read",
+    dependencies=[Depends(rate_limit_api)],
 )
 def read_all_notifications(db: DatabaseSession, user: CurrentUser):
     count = user_features_service.mark_all_notifications_read(db, user=user)
@@ -63,6 +67,7 @@ def read_all_notifications(db: DatabaseSession, user: CurrentUser):
     response_model=NotificationResponse,
     summary="Mark one notification as read",
     responses=merge(NOT_FOUND),
+    dependencies=[Depends(rate_limit_api)],
 )
 def read_notification(notification_id: int, db: DatabaseSession, user: CurrentUser):
     return user_features_service.mark_notification_read(

@@ -23,6 +23,7 @@ os.environ.update(
     EMAIL_REPLY_TO="",
 )
 os.environ["AUTH_RATE_LIMIT_ENABLED"] = "false"
+os.environ["API_RATE_LIMIT_ENABLED"] = "false"
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 os.environ["REFRESH_TOKEN_EXPIRE_DAYS"] = "7"
 os.environ["CORS_ORIGINS"] = ""

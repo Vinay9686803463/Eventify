@@ -182,9 +182,11 @@ Booking confirmations, booking cancellations and event cancellations are queued 
 
 ## Deployment
 
-- **Frontend (Vercel):** import the repo, set root directory to `frontend`, set `VITE_API_BASE_URL` to the deployed backend `/api/v1` URL. `frontend/vercel.json` provides SPA rewrites.
-- **Backend (any Python host — Render/Railway/Fly/VM):** install `backend/requirements.txt`, set the environment variables above (`DEBUG=false`, `FRONTEND_URL` = your Vercel origin, TLS Neon URL), run migrations (`python -m alembic upgrade head`) as a release step, then start: `uvicorn main:app --host 0.0.0.0 --port $PORT`.
-- **Database:** Neon PostgreSQL (TLS via `sslmode=require`); health checks: `GET /api/health`.
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production-safe checklist, env vars, Render/Vercel setup, migration/rollback flow, and smoke tests. See also [docs/SECURITY.md](docs/SECURITY.md) and [docs/DATABASE_BACKUP.md](docs/DATABASE_BACKUP.md).
+
+- **Frontend (Vercel):** root `frontend`, build `npm run build`, output `dist`, set `VITE_API_BASE_URL=https://<backend>/api/v1`. `frontend/vercel.json` provides SPA rewrites.
+- **Backend (Render/Railway/Fly/VM):** install `backend/requirements.txt`, set env vars (`DEBUG=false`, HTTPS `FRONTEND_URL`/`FRONTEND_BASE_URL`, Neon `DATABASE_URL`), run `python -m alembic upgrade head` as a release step after backup, start `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+- **Health checks:** `GET /api/v1/health` (liveness), `GET /api/v1/health/ready` (DB readiness).
 
 ## Screenshots
 

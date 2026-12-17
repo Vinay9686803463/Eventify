@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
 from app.core.api_responses import (
     CONFLICT,
@@ -9,6 +9,7 @@ from app.core.api_responses import (
     merge,
 )
 from app.core.dependencies import CurrentUser, DatabaseSession, OptionalUser
+from app.core.rate_limit import rate_limit_api
 from app.schemas.reviews import ReviewCreate, ReviewResponse, ReviewUpdate
 from app.services import review_service
 
@@ -40,6 +41,7 @@ def event_review_summary(event_id: int, db: DatabaseSession, user: OptionalUser)
     status_code=status.HTTP_201_CREATED,
     summary="Review an event (confirmed attendees only)",
     responses=merge(UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, VALIDATION),
+    dependencies=[Depends(rate_limit_api)],
 )
 def create_event_review(
     event_id: int, data: ReviewCreate, db: DatabaseSession, user: CurrentUser
@@ -52,6 +54,7 @@ def create_event_review(
     response_model=ReviewResponse,
     summary="Edit my review",
     responses=merge(UNAUTHORIZED, FORBIDDEN, NOT_FOUND, VALIDATION),
+    dependencies=[Depends(rate_limit_api)],
 )
 def update_event_review(
     event_id: int,
@@ -70,6 +73,7 @@ def update_event_review(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete my review (admins may delete any review)",
     responses=merge(UNAUTHORIZED, FORBIDDEN, NOT_FOUND),
+    dependencies=[Depends(rate_limit_api)],
 )
 def delete_event_review(
     event_id: int, review_id: int, db: DatabaseSession, user: CurrentUser

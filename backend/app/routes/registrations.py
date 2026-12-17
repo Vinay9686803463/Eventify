@@ -1,8 +1,9 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import PlainTextResponse
 
 from app.core.api_responses import CONFLICT, FORBIDDEN, NOT_FOUND, merge
 from app.core.dependencies import CurrentUser, DatabaseSession
+from app.core.rate_limit import rate_limit_api
 from app.models.event import Event
 from app.schemas.registration import (
     DemoPaymentRequest,
@@ -72,7 +73,9 @@ def get_registration_endpoint(
 
 
 @router.post(
-    "/{registration_id}/cancel", response_model=RegistrationWithTicketsResponse
+    "/{registration_id}/cancel",
+    response_model=RegistrationWithTicketsResponse,
+    dependencies=[Depends(rate_limit_api)],
 )
 def cancel_registration_endpoint(
     registration_id: int, db: DatabaseSession, user: CurrentUser
@@ -82,6 +85,7 @@ def cancel_registration_endpoint(
 
 @router.post(
     "/{registration_id}/payment-demo",
+    dependencies=[Depends(rate_limit_api)],
     response_model=RegistrationWithTicketsResponse,
     summary="Submit a simulated (demo) payment outcome",
     description=(

@@ -130,6 +130,14 @@ class Settings(BaseSettings):
         le=3600,
         alias="AUTH_RATE_LIMIT_WINDOW_SECONDS",
     )
+    # Public write endpoints (registration/reviews/favorites/notifications/admin).
+    api_rate_limit_enabled: bool = Field(default=True, alias="API_RATE_LIMIT_ENABLED")
+    api_rate_limit_attempts: int = Field(
+        default=120, ge=1, le=5000, alias="API_RATE_LIMIT_ATTEMPTS"
+    )
+    api_rate_limit_window_seconds: int = Field(
+        default=60, ge=1, le=3600, alias="API_RATE_LIMIT_WINDOW_SECONDS"
+    )
 
     @field_validator("database_url")
     @classmethod
@@ -272,6 +280,10 @@ class Settings(BaseSettings):
     @property
     def access_token_expire_seconds(self) -> int:
         return self.access_token_expire_minutes * 60
+
+    @property
+    def is_production(self) -> bool:
+        return not self.debug
 
 
 @lru_cache
