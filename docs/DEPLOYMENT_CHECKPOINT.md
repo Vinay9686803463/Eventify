@@ -2,6 +2,13 @@
 
 Last updated: 2026-12-17 (local). No secrets. No production changes performed.
 
+## Git / CI (final verification)
+- Local HEAD = origin/main = `242faedad50b1c7256806060563e53ffad2222cd` (`style: format deployment prep regression tests`). Working tree clean before this checkpoint note update.
+- Reviewed 5 Step 12 files are present at HEAD.
+- `0d25d15` (`fix: harden trusted proxy hops and finalize deployment prep`) — GitHub Actions run `50091450743` **failed** (formatting).
+- `242faed` (format fix) — GitHub Actions run `50091925617` **completed/success** (backend ✅ frontend ✅) for the exact pushed SHA.
+- No force-push. No Vercel deploy, no Neon mutation/migration, no real email, no secret regeneration.
+
 ## Completed (local, verified)
 - Phase 0: repo inspected; 197 backend tests passed, 1 warning, API coverage run PASS; Ruff check/format PASS; frontend ESLint+Oxlint PASS; frontend production build PASS.
 - Vercel config: native FastAPI entrypoint `backend/main.py` (`app`) per Vercel docs; `backend/vercel.json` minimal functions/exclude config; `backend/.python-version` 3.12. Redundant `backend/api/index.py` removed.
