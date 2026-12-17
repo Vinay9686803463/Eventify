@@ -163,3 +163,36 @@ def test_demo_payment_requires_owner(client, db_session, register, login):
         json={"outcome": "success"},
     )
     assert resp.status_code == 401, resp.text
+
+
+def test_moderated_event_does_not_issue_tickets_for_a_pending_payment(
+    client, db_session, register, login
+):
+    from tests.test_registrations import _auth_headers, _make_admin
+
+    _, event, tt, buyer, _ = _setup_paid_event(client, db_session, register, login)
+    admin = _auth_headers(client, _make_admin(db_session).email)
+    booking = _register_paid(client, event.id, tt.id, buyer)
+    assert client.patch(
+        f"/api/v1/events/{event.id}/status", json={"status": "completed"}, headers=admin
+    ).is_success
+    response = client.post(
+        f"/api/v1/registrations/{booking['id']}/payment-demo",
+        json={"outcome": "success"},
+        headers=buyer,
+    )
+    assert response.status_code == 409
+    assert client.get("/api/v1/tickets/me", headers=buyer).json() == []
+
+
+def test_ticket_allocation_cannot_shrink_below_reservations(
+    client, db_session, register, login
+):
+    _, event, tt, buyer, owner = _setup_paid_event(client, db_session, register, login)
+    booking = _register_paid(client, event.id, tt.id, buyer)
+    path = f"/api/v1/events/{event.id}/ticket-types/{tt.id}"
+    assert client.patch(path, json={"quantity": 1}, headers=owner).status_code == 409
+    assert client.post(
+        f"/api/v1/registrations/{booking['id']}/cancel", headers=buyer
+    ).is_success
+    assert client.patch(path, json={"quantity": 1}, headers=owner).is_success

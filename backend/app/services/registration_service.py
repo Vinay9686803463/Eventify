@@ -165,26 +165,19 @@ def promote_waitlist(db: Session, *, event_id: int) -> int:
             db.refresh(event)
             continue
         total_amount = Decimal(event.base_price).quantize(Decimal("0.01"))
-        is_paid = total_amount > Decimal("0.00")
-        reg = Registration(
+        reg = _prepare_registration(
+            db,
             user_id=entry.user_id,
             event_id=event.id,
             ticket_type_id=None,
-            registration_number=_generate_registration_number(),
-            status=RegistrationStatus.PENDING.value
-            if is_paid
-            else RegistrationStatus.CONFIRMED.value,
             quantity=1,
             total_amount=total_amount,
-            registered_at=now,
-            expires_at=(now + timedelta(minutes=PAID_RESERVATION_MINUTES))
-            if is_paid
-            else None,
+            now=now,
         )
-        db.add(reg)
         db.flush()
         if reg.status == RegistrationStatus.CONFIRMED.value:
             _issue_tickets_for_registration(db, reg)
+            _notify_booking(db, reg, confirmed=True)
         entry.status = WaitlistStatus.PROMOTED.value
         entry.notified_at = now
         _notify_waitlist_promotion(
@@ -212,16 +205,34 @@ def expire_stale_pending_registrations(
     )
     if event_id is not None:
         stmt = stmt.where(Registration.event_id == event_id)
-    rows = db.scalars(stmt).all()
+    # Lock inventory in the same order as registration/payment/cancellation.
+    # Recheck pending status after waiting: another request may have paid or
+    # already released these seats.
+    events = {
+        event.id: event
+        for event in db.scalars(
+            select(Event)
+            .where(Event.id.in_(stmt.with_only_columns(Registration.event_id)))
+            .order_by(Event.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+    if not events:
+        return 0
+    rows = db.scalars(
+        stmt.where(Registration.event_id.in_(events.keys())).execution_options(
+            populate_existing=True
+        )
+    ).all()
     count = 0
     affected_event_ids: set[int] = set()
     for reg in rows:
-        event = db.get(Event, reg.event_id)
-        if event is not None:
-            event.available_seats = min(
-                event.capacity, event.available_seats + reg.quantity
-            )
-            affected_event_ids.add(event.id)
+        event = events[reg.event_id]
+        event.available_seats = min(
+            event.capacity, event.available_seats + reg.quantity
+        )
+        affected_event_ids.add(event.id)
         reg.status = RegistrationStatus.EXPIRED.value
         reg.updated_at = now
         count += 1
@@ -347,6 +358,12 @@ def update_ticket_type(
                 "Ticket type quantity cannot exceed event capacity",
                 status_code=422,
                 code="validation_error",
+            )
+        if data.quantity < _ticket_type_sold_count(db, ticket_type.id):
+            raise AppError(
+                "Ticket quantity cannot be less than already reserved seats",
+                status_code=409,
+                code="conflict",
             )
         ticket_type.quantity = data.quantity
     if data.sales_start is not None:
@@ -537,56 +554,15 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
         raise AppError("Event is sold out", status_code=409, code="conflict")
 
     total_amount = (unit_price * data.quantity).quantize(Decimal("0.01"))
-    is_paid = total_amount > Decimal("0.00")
-    status = (
-        RegistrationStatus.PENDING.value
-        if is_paid
-        else RegistrationStatus.CONFIRMED.value
+    registration = _prepare_registration(
+        db,
+        user_id=user.id,
+        event_id=event.id,
+        ticket_type_id=ticket_type.id if ticket_type else None,
+        quantity=data.quantity,
+        total_amount=total_amount,
+        now=now,
     )
-    expires_at = now + timedelta(minutes=PAID_RESERVATION_MINUTES) if is_paid else None
-
-    # Reuse a cancelled/expired registration row if one exists: the
-    # (user_id, event_id) unique constraint means a fresh INSERT would
-    # violate it and surface as a 500. Reactivation preserves the row
-    # (and its history) while issuing a new booking reference; void
-    # tickets from the previous booking are discarded.
-    reusable = db.scalar(
-        select(Registration).where(
-            Registration.user_id == user.id,
-            Registration.event_id == event.id,
-            Registration.status.in_(
-                [
-                    RegistrationStatus.CANCELLED.value,
-                    RegistrationStatus.EXPIRED.value,
-                ]
-            ),
-        )
-    )
-    if reusable is not None:
-        registration = reusable
-        registration.ticket_type_id = ticket_type.id if ticket_type else None
-        registration.registration_number = _generate_registration_number()
-        registration.status = status
-        registration.quantity = data.quantity
-        registration.total_amount = total_amount
-        registration.registered_at = now
-        registration.cancelled_at = None
-        registration.expires_at = expires_at
-        registration.updated_at = now
-        db.execute(delete(Ticket).where(Ticket.registration_id == registration.id))
-    else:
-        registration = Registration(
-            user_id=user.id,
-            event_id=event.id,
-            ticket_type_id=ticket_type.id if ticket_type else None,
-            registration_number=_generate_registration_number(),
-            status=status,
-            quantity=data.quantity,
-            total_amount=total_amount,
-            registered_at=now,
-            expires_at=expires_at,
-        )
-        db.add(registration)
     try:
         db.flush()
     except IntegrityError as exc:
@@ -597,19 +573,67 @@ def register_for_event(db: Session, *, event_id: int, user: User, data) -> Regis
             code="conflict",
         ) from exc
 
-    if status == RegistrationStatus.CONFIRMED.value:
+    if registration.status == RegistrationStatus.CONFIRMED.value:
         _issue_tickets_for_registration(db, registration)
         _notify_booking(db, registration, confirmed=True)
 
     db.commit()
     db.refresh(registration)
-    if status == RegistrationStatus.CONFIRMED.value:
+    if registration.status == RegistrationStatus.CONFIRMED.value:
         _email_booking_outcome(db, registration, confirmed=True)
     return db.scalar(
         select(Registration)
         .options(selectinload(Registration.tickets))
         .where(Registration.id == registration.id)
     )
+
+
+def _prepare_registration(
+    db: Session,
+    *,
+    user_id: int,
+    event_id: int,
+    ticket_type_id: int | None,
+    quantity: int,
+    total_amount: Decimal,
+    now: datetime,
+) -> Registration:
+    """Start a booking after reserving seats under the event lock.
+
+    Direct bookings and waitlist promotions share the unique user/event row.
+    A returning guest needs a fresh reference and cannot reuse old tickets.
+    """
+    registration = db.scalar(
+        select(Registration).where(
+            Registration.user_id == user_id,
+            Registration.event_id == event_id,
+            Registration.status.in_(
+                [RegistrationStatus.CANCELLED.value, RegistrationStatus.EXPIRED.value]
+            ),
+        )
+    )
+    if registration is None:
+        registration = Registration(user_id=user_id, event_id=event_id)
+        db.add(registration)
+    else:
+        db.execute(delete(Ticket).where(Ticket.registration_id == registration.id))
+        db.expire(registration, ["tickets"])
+
+    paid = total_amount > 0
+    registration.ticket_type_id = ticket_type_id
+    registration.registration_number = _generate_registration_number()
+    registration.status = (
+        RegistrationStatus.PENDING.value if paid else RegistrationStatus.CONFIRMED.value
+    )
+    registration.quantity = quantity
+    registration.total_amount = total_amount
+    registration.registered_at = now
+    registration.cancelled_at = None
+    registration.expires_at = (
+        now + timedelta(minutes=PAID_RESERVATION_MINUTES) if paid else None
+    )
+    registration.updated_at = now
+    return registration
 
 
 def _email_booking_outcome(
@@ -636,11 +660,19 @@ def _email_booking_outcome(
 
 def _load_registration_with_tickets(db: Session, registration_id: int) -> Registration:
     """Lock before a payment/cancellation transition, including concurrent retries."""
+    # Acquire the event before reading ticket state. Admissions share this
+    # lock with each other, but cannot race cancellation or inventory release.
+    db.scalar(
+        select(Event.id)
+        .join(Registration, Registration.event_id == Event.id)
+        .where(Registration.id == registration_id)
+        .with_for_update(of=Event)
+    )
     reg = db.scalar(
         select(Registration)
-        .options(selectinload(Registration.tickets))
+        .options(joinedload(Registration.event), selectinload(Registration.tickets))
         .where(Registration.id == registration_id)
-        .with_for_update()
+        .with_for_update(of=Registration)
         .execution_options(populate_existing=True)
     )
     if reg is None:
@@ -654,14 +686,17 @@ def _confirm_pending_registration(db: Session, reg: Registration) -> Registratio
         raise AppError("Event is cancelled", status_code=409, code="conflict")
     now = _utcnow()
     if reg.expires_at and _ensure_aware(reg.expires_at) <= now:
-        reg.status = RegistrationStatus.EXPIRED.value
-        event.available_seats = min(
-            event.capacity, event.available_seats + reg.quantity
-        )
+        expire_stale_pending_registrations(db, event_id=event.id)
         db.commit()
         raise AppError(
             "Registration reservation has expired", status_code=409, code="conflict"
         )
+    if (
+        not event.is_active
+        or event.status != EventStatus.PUBLISHED.value
+        or event.end_time <= now
+    ):
+        raise AppError("Event is not active", status_code=409, code="conflict")
     reg.status = RegistrationStatus.CONFIRMED.value
     reg.expires_at = None
     _issue_tickets_for_registration(db, reg)
@@ -804,6 +839,12 @@ def cancel_registration(
             "Only pending or confirmed registrations can be cancelled",
             status_code=409,
             code="conflict",
+        )
+    if any(ticket.status == TicketStatus.CHECKED_IN.value for ticket in reg.tickets):
+        raise AppError(
+            "A booking cannot be cancelled after check-in",
+            status_code=409,
+            code="already_checked_in",
         )
 
     event = _event_or_404(db, reg.event_id)

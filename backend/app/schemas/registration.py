@@ -94,6 +94,7 @@ class RegistrationResponse(BaseModel):
 class RegistrationWithTicketsResponse(RegistrationResponse):
     tickets: list[TicketResponse] = []
     event_title: str | None = None
+    event_status: str | None = None
     event_start_time: datetime | None = None
     event_end_time: datetime | None = None
     event_location: str | None = None
@@ -117,6 +118,9 @@ class MyTicketResponse(TicketResponse):
     # bookings that are outside the dashboard's recent-activity window.
     event_title: str | None = Field(
         default=None, validation_alias=AliasPath("registration", "event", "title")
+    )
+    event_status: str | None = Field(
+        default=None, validation_alias=AliasPath("registration", "event", "status")
     )
 
 

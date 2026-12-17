@@ -56,7 +56,7 @@ for (const w of widths) {
   for (const [role, tok, url, section] of pages) {
     const ctx = await browser.newContext({ viewport: { width: w, height: 900 } });
     const page = await ctx.newPage();
-    page.on('pageerror', () => failures.push(`browser error: ${role} ${w}px`));
+    page.on('pageerror', error => failures.push(`browser error: ${role} ${w}px ${error.name}`));
     await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
     await page.evaluate(([a, r]) => { localStorage.setItem('token', a); if (r) localStorage.setItem('refresh_token', r); }, [tok.access_token, tok.refresh_token]);
     await page.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
@@ -64,6 +64,19 @@ for (const w of widths) {
     else await page.locator('.db-stats-grid').waitFor();
     if (scannerOnly) {
       await ctx.grantPermissions(['camera'], { origin: BASE });
+      // The simulated camera has a single sensor. Check the requested facing
+      // modes as well as whether the outgoing stream was actually released.
+      await page.evaluate(() => {
+        const devices = navigator.mediaDevices;
+        const getStream = devices.getUserMedia.bind(devices);
+        window.cameraRequests = [];
+        devices.getUserMedia = async (constraints) => {
+          const mode = constraints.video?.facingMode;
+          const stream = await getStream(constraints);
+          window.cameraRequests.push({ mode: mode?.ideal ?? mode, track: stream.getVideoTracks()[0] });
+          return stream;
+        };
+      });
       await page.getByRole('button', { name: 'Start Camera' }).click();
       // A live track alone is insufficient: a hidden reader produces a 0x0 video/canvas.
       await page.waitForFunction(() => {
@@ -71,7 +84,6 @@ for (const w of widths) {
         const canvas = document.querySelector('#qr-reader canvas');
         return video?.clientWidth > 0 && video.clientHeight > 0 && canvas?.width > 0 && canvas.height > 0;
       }, null, { timeout: 8000 });
-      const track = await page.locator('#qr-reader video').evaluateHandle(v => v.srcObject.getVideoTracks()[0]);
       const result = await new AxeBuilder({ page }).analyze();
       console.log(`axe streaming ${w}px: ${result.violations.length} violations`);
       for (const v of result.violations) failures.push(`${w}px: ${v.id}`);
@@ -79,9 +91,30 @@ for (const w of widths) {
         reader.scrollWidth > reader.clientWidth + 1 ||
         reader.closest('.db-panel-body').scrollWidth > reader.closest('.db-panel-body').clientWidth + 1);
       if (clipped) failures.push(`clipped camera: ${w}px`);
+      for (const [name, count] of [['Use front camera', 2], ['Use rear camera', 3]]) {
+        await page.getByRole('button', { name }).click();
+        await page.waitForFunction(n => {
+          const streams = window.cameraRequests;
+          const video = document.querySelector('#qr-reader video');
+          return streams.length === n && streams[n - 2].track.readyState === 'ended'
+            && video?.srcObject?.getVideoTracks()[0] === streams[n - 1].track && video.videoWidth > 0;
+        }, count, { timeout: 8000 });
+      }
+      const modes = await page.evaluate(() => window.cameraRequests.map(s => s.mode).join(','));
+      if (modes !== 'environment,user,environment') failures.push(`switch camera ${w}px: ${modes}`);
       await page.getByRole('button', { name: 'Stop Camera' }).click();
-      await page.waitForFunction(t => t.readyState === 'ended' && !document.querySelector('#qr-reader video'), track);
-      await track.dispose();
+      const released = () => page.waitForFunction(() => window.cameraRequests.every(s => s.track.readyState === 'ended')
+        && !document.querySelector('#qr-reader video'), null, { timeout: 8000 });
+      await released();
+      if (w === 360) {
+        for (const action of ['pagehide', 'navigate']) {
+          await page.getByRole('button', { name: 'Start Camera' }).click();
+          await page.getByRole('button', { name: 'Stop Camera' }).waitFor();
+          if (action === 'pagehide') await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+          else await openSection(page, 'My Events');
+          await released();
+        }
+      }
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
     const label = `${role} ${w}px${section ? ' /' + section : ''}`;

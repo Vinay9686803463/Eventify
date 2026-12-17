@@ -15,6 +15,7 @@ from app.schemas.event import (
     EventFilters,
     EventStatusChange,
     EventUpdate,
+    ManagedEventSummary,
     SortOrder,
 )
 from app.schemas.pagination import Page, PaginationParams
@@ -55,7 +56,9 @@ def can_manage_event(user: User | None, event: Event) -> bool:
     if user is None:
         return False
 
-    return user.role == UserRole.ADMIN.value or event.organizer_id == user.id
+    return user.role == UserRole.ADMIN.value or (
+        user.role == UserRole.ORGANIZER.value and event.organizer_id == user.id
+    )
 
 
 def _ensure_can_manage(user: User, event: Event) -> None:
@@ -79,18 +82,23 @@ def get_event(
     if event is None:
         raise not_found("Event")
 
-    if event.status != EventStatus.PUBLISHED.value and not can_manage_event(
-        user,
-        event,
-    ):
+    if (
+        not event.is_active or event.status != EventStatus.PUBLISHED.value
+    ) and not can_manage_event(user, event):
         # Do not reveal the existence of drafts to unauthorised callers.
         raise not_found("Event")
 
     return event
 
 
-def get_event_for_management(db: Session, event_id: int) -> Event:
-    event = db.scalar(_event_statement().where(Event.id == event_id))
+def get_event_for_management(
+    db: Session, event_id: int, *, for_update: bool = False
+) -> Event:
+    # Inventory edits must read the latest seat count after any booking commits.
+    stmt = _event_statement().where(Event.id == event_id)
+    if for_update:
+        stmt = stmt.with_for_update(of=Event).execution_options(populate_existing=True)
+    event = db.scalar(stmt)
 
     if event is None:
         raise not_found("Event")
@@ -289,7 +297,7 @@ def list_organizer_events(
     user: User,
     pagination: PaginationParams,
     filters: EventFilters,
-) -> Page:
+) -> Page[ManagedEventSummary]:
     organizer_id = None if user.role == UserRole.ADMIN.value else user.id
     conditions = _filter_conditions(
         filters,
@@ -298,11 +306,36 @@ def list_organizer_events(
         include_inactive=True,
     )
 
-    return _paginate(
+    page = _paginate(
         db,
         conditions=conditions,
         filters=filters,
         pagination=pagination,
+    )
+    # Aggregate only the authorized page instead of downloading each event's
+    # registrations and tickets separately in the browser.
+    items = {e.id: ManagedEventSummary.model_validate(e) for e in page.items}
+    if items:
+        totals = (
+            select(
+                Registration.event_id,
+                func.count(Registration.id),
+                func.sum(Registration.total_amount).filter(
+                    Registration.status == RegistrationStatus.CONFIRMED.value
+                ),
+            )
+            .where(Registration.event_id.in_(items.keys()))
+            .group_by(Registration.event_id)
+        )
+        for event_id, count, revenue in db.execute(totals):
+            items[event_id].registration_count = count
+            items[event_id].confirmed_revenue = revenue or Decimal("0.00")
+
+    return Page[ManagedEventSummary].build(
+        list(items.values()),
+        total=page.total,
+        page=page.page,
+        page_size=page.page_size,
     )
 
 
@@ -376,7 +409,7 @@ def update_event(
     user: User,
     data: EventUpdate,
 ) -> Event:
-    event = get_event_for_management(db, event_id)
+    event = get_event_for_management(db, event_id, for_update=True)
     _ensure_can_manage(user, event)
 
     changes = data.model_dump(exclude_unset=True)

@@ -7,7 +7,7 @@ import EventCard from '../../components/EventCard'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
 import { EventsGridSkeleton } from '../../components/ui/LoadingSkeleton'
-import { normalizeList, getEventStartMs } from '../../utils/eventUtils'
+import { normalizeEvent } from '../../utils/eventUtils'
 
 const CATEGORY_OPTIONS = [
   { value: '', label: 'All categories' },
@@ -23,43 +23,29 @@ const CATEGORY_OPTIONS = [
   { value: 'workshops', label: 'Workshops' },
 ]
 
-function normalizeEvent(e) {
-  if (!e || typeof e !== 'object') return null
-  return {
-    ...e,
-    id: e.id ?? e.event_id ?? e.slug,
-    title: e.title || e.name || 'Untitled event',
-    start_date: e.start_date || e.start_time || e.date,
-    end_date: e.end_date || e.end_time,
-    city: e.city || e.venue?.city || e.location_city || '',
-    venue_name: e.venue_name || e.venue?.name || '',
-    category_name: e.category_name || e.category?.name || e.category || 'Event',
-    banner_url: e.banner_url || e.image_url || e.cover_image || e.image || '',
-    min_price: e.min_price ?? e.price ?? e.ticket_price ?? null,
-    is_free: e.is_free ?? (Number(e.min_price ?? e.price ?? 0) === 0),
-  }
-}
+// Use the same calendar as the dates displayed on event cards.
+const indianDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' })
 
-function matchesDateFilter(event, dateFilter) {
-  if (!dateFilter) return true
-  const start = event.start_date ? new Date(event.start_date) : null
-  if (!start || Number.isNaN(start.getTime())) return dateFilter === 'upcoming'
+function datePredicate(dateFilter) {
   const now = new Date()
-  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const dayEnd = new Date(dayStart); dayEnd.setDate(dayEnd.getDate() + 1)
-  if (dateFilter === 'today') return start >= dayStart && start < dayEnd
+  if (dateFilter === 'upcoming') return event => Date.parse(event.start_date) >= now.getTime()
+  const today = indianDay.format(now)
+  const eventDay = event => indianDay.format(new Date(event.start_date))
+  if (dateFilter === 'today') return event => eventDay(event) === today
+  if (dateFilter === 'month') return event => eventDay(event).slice(0, 7) === today.slice(0, 7)
   if (dateFilter === 'weekend') {
-    const day = dayStart.getDay()
-    const sat = new Date(dayStart); sat.setDate(dayStart.getDate() + ((6 - day + 7) % 7))
-    const mon = new Date(sat); mon.setDate(sat.getDate() + 2)
-    return start >= sat && start < mon
+    const day = new Date(today)
+    const saturday = day.setUTCDate(day.getUTCDate() + 6 - (day.getUTCDay() || 7))
+    const monday = day.setUTCDate(day.getUTCDate() + 2)
+    return event => {
+      const start = Date.parse(eventDay(event))
+      return start >= saturday && start < monday
+    }
   }
-  if (dateFilter === 'month') return start.getFullYear() === now.getFullYear() && start.getMonth() === now.getMonth()
-  if (dateFilter === 'upcoming') return start >= now
-  return true
+  return () => true
 }
 
-function FiltersForm({ initial, onApply }) {
+function FiltersForm({ initial, onApply, categories }) {
   const [q, setQ] = useState(initial.q)
   const [city, setCity] = useState(initial.city)
   const [category, setCategory] = useState(initial.category)
@@ -88,7 +74,12 @@ function FiltersForm({ initial, onApply }) {
       <div className="filter-group">
         <label className="filter-group-label" htmlFor="category">Category</label>
         <select id="category" className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-          {CATEGORY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          {categories.length ? (
+            <>
+              <option value="">All categories</option>
+              {categories.map(c => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+            </>
+          ) : CATEGORY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       </div>
       <div className="filter-group">
@@ -174,9 +165,8 @@ export default function ExplorePage() {
         if (sort === 'date') { params.sort_by = 'start_datetime'; params.sort_order = 'asc' }
         if (sort === 'price-low') { params.sort_by = 'ticket_price'; params.sort_order = 'asc' }
         if (sort === 'price-high') { params.sort_by = 'ticket_price'; params.sort_order = 'desc' }
-        const res = await eventsApi.list(params)
-        const list = normalizeList(res?.data).map(normalizeEvent).filter((e) => e && e.title)
-        if (mounted) setEvents(list)
+        const list = await eventsApi.published(params)
+        if (mounted) setEvents(list.map(normalizeEvent))
       } catch (err) {
         console.warn('Events load failed:', err?.message || err)
         if (mounted) {
@@ -203,18 +193,12 @@ export default function ExplorePage() {
   }, [searchParams, retry])
 
   const filtered = useMemo(() => {
-    let list = [...events]
-    const qv = (searchParams.get('q') || '').toLowerCase().trim()
-    const cityV = (searchParams.get('city') || '').toLowerCase().trim()
-    const catV = (searchParams.get('category') || '').toLowerCase().trim()
+    // The API already searched full descriptions and category slugs. Repeating
+    // that search against shorter event cards can discard legitimate matches.
+    let list = events
     const dateV = searchParams.get('date') || ''
     const typeV = searchParams.get('type') || ''
-    const sort = searchParams.get('sort') || 'date'
-
-    if (qv) list = list.filter((e) => [e.title, e.description, e.category_name, e.city, e.venue_name].some((v) => (v || '').toLowerCase().includes(qv)))
-    if (cityV) list = list.filter((e) => (e.city || '').toLowerCase().includes(cityV))
-    if (catV) list = list.filter((e) => (e.category_name || '').toLowerCase().replace(/&/g, '').replace(/\s+/g, '-').includes(catV) || (e.category_name || '').toLowerCase() === catV)
-    if (dateV) list = list.filter((e) => matchesDateFilter(e, dateV))
+    if (dateV) list = list.filter(datePredicate(dateV))
     if (typeV === 'free') list = list.filter((e) => e.is_free || Number(e.min_price) === 0)
     if (typeV === 'paid') list = list.filter((e) => !e.is_free && Number(e.min_price) > 0)
     const minP = searchParams.get('min_price')
@@ -222,9 +206,6 @@ export default function ExplorePage() {
     if (minP) list = list.filter((e) => (Number(e.min_price ?? e.ticket_price) || 0) >= Number(minP))
     if (maxP) list = list.filter((e) => (Number(e.min_price ?? e.ticket_price) || 0) <= Number(maxP))
 
-    if (sort === 'date') list.sort((a, b) => getEventStartMs(a) - getEventStartMs(b))
-    if (sort === 'price-low') list.sort((a, b) => (Number(a.min_price) || 0) - (Number(b.min_price) || 0))
-    if (sort === 'price-high') list.sort((a, b) => (Number(b.min_price) || 0) - (Number(a.min_price) || 0))
     return list
   }, [events, searchParams])
 
@@ -300,6 +281,7 @@ export default function ExplorePage() {
             </div>
             <FiltersForm
               key={paramsKey}
+              categories={categories}
               initial={{
                 q: searchParams.get('q') || '',
                 city: searchParams.get('city') || '',

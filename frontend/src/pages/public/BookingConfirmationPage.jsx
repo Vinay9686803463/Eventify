@@ -110,19 +110,26 @@ export default function BookingConfirmationPage() {
   }
   const tickets = registration.tickets || []
   const confirmed = registration.status === 'confirmed'
+  const eventOpen = registration.event_status === 'published'
+  const canDownload = eventOpen && confirmed && tickets.some(t => t.status === 'issued')
+  const heading = !eventOpen
+    ? registration.event_status === 'cancelled' ? 'Event cancelled' : 'Event no longer active'
+    : confirmed ? 'Booking confirmed!' : registration.status === 'pending' ? 'Booking received' : `Booking ${registration.status}`
 
   return (
     <div className="section" style={{ paddingTop: 40 }}>
       <div className="container" style={{ maxWidth: 760 }}>
         <div className="detail-card" style={{ textAlign: 'center', padding: '40px 28px' }}>
           <div style={{ width: 72, height: 72, borderRadius: 20, background: '#ECFDF5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 18px' }}>
-            <CheckCircle size={34} />
+            {eventOpen && confirmed ? <CheckCircle size={34} /> : <AlertCircle size={34} />}
           </div>
           <h1 style={{ fontSize: 30, fontWeight: 800, letterSpacing: '-0.02em', marginBottom: 8 }}>
-            {confirmed ? 'Booking confirmed!' : registration.status === 'pending' ? 'Booking received' : `Booking ${registration.status}`}
+            {heading}
           </h1>
           <p style={{ color: 'var(--text-muted)', maxWidth: 520, margin: '0 auto', lineHeight: 1.7 }}>
-            {confirmed
+            {!eventOpen ? 'Tickets for this event are no longer valid for entry.'
+              : confirmed && !canDownload ? 'No unused tickets remain for this booking.'
+              : confirmed
               ? 'Your tickets are ready. Show the QR code on each ticket at entry.'
               : registration.status === 'pending' ? 'Your tickets will appear once payment is confirmed.' : 'This booking is no longer active.'}
           </p>
@@ -166,9 +173,9 @@ export default function BookingConfirmationPage() {
         {tickets.length > 0 && (
           <div className="detail-card" style={{ marginTop: 20 }}>
             <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 6 }}>Your tickets</h2>
-            <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 16 }}>
+            {canDownload && <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 16 }}>
               Each admission has its own unique QR ticket. Download it now or find it anytime in My Tickets.
-            </p>
+            </p>}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {tickets.map((t) => (
                 <div key={t.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '14px 16px', border: '1px solid var(--border)', borderRadius: 14, flexWrap: 'wrap' }}>
@@ -176,7 +183,7 @@ export default function BookingConfirmationPage() {
                     <div style={{ fontWeight: 700 }}>{t.ticket_number}</div>
                     <div style={{ fontSize: 13, color: 'var(--text-muted)', textTransform: 'capitalize' }}>Status: {String(t.status || '').replace('_', ' ')}</div>
                   </div>
-                  <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadTicket(t.id)} disabled={downloadingId === t.id || t.status === 'void'} aria-description={t.ticket_number}>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadTicket(t.id)} disabled={!canDownload || downloadingId === t.id || t.status !== 'issued'} aria-description={t.ticket_number}>
                     <Download size={15} /> {downloadingId === t.id ? 'Preparing…' : 'Download Ticket'}
                   </button>
                 </div>

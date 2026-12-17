@@ -13,7 +13,7 @@ import LiveEventCard from '../../components/LiveEventCard'
 import CategoryCard from '../../components/CategoryCard'
 import EmptyState from '../../components/ui/EmptyState'
 import { EventsGridSkeleton } from '../../components/ui/LoadingSkeleton'
-import { isEventLive, isUpcoming, normalizeList, getEventStartMs } from '../../utils/eventUtils'
+import { isEventLive, isUpcoming, normalizeEvent, getEventStartMs } from '../../utils/eventUtils'
 import heroImage from '../../assets/images/hero-concert.jpg'
 
 const quickFilters = [
@@ -38,29 +38,13 @@ const categoryDefs = [
   { name: 'Workshops', icon: Wrench, slug: 'workshops' },
 ]
 
-function normalizeEvent(e) {
-  if (!e || typeof e !== 'object') return null
-  return {
-    ...e,
-    id: e.id ?? e.event_id ?? e.slug,
-    title: e.title || e.name,
-    start_date: e.start_date || e.start_time || e.date,
-    end_date: e.end_date || e.end_time,
-    city: e.city || e.venue?.city || e.location_city || '',
-    venue_name: e.venue_name || e.venue?.name || '',
-    category_name: e.category_name || e.category?.name || e.category || 'Event',
-    banner_url: e.banner_url || e.image_url || e.cover_image || e.image || '',
-    min_price: e.min_price ?? e.price ?? e.ticket_price ?? null,
-  }
-}
-
 export default function HomePage() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const [events, setEvents] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadNotice, setLoadNotice] = useState('')
-  const [apiCategoryCount, setApiCategoryCount] = useState(null)
+  const [categories, setCategories] = useState(null)
   const [dataReady, setDataReady] = useState(false)
   const { favorites, favoriteBusy, favoriteError, toggleFavorite } = useFavorites()
 
@@ -78,14 +62,13 @@ export default function HomePage() {
       setLoadNotice('')
       try {
         const [eventsRes, categoriesRes] = await Promise.allSettled([
-          eventsApi.list({ status: 'published', page_size: 100 }),
+          eventsApi.published(),
           categoriesApi.list(),
         ])
         if (!mounted) return
-        setDataReady(true)
+        setDataReady(eventsRes.status === 'fulfilled')
         if (eventsRes.status === 'fulfilled') {
-          const list = normalizeList(eventsRes.value?.data).map(normalizeEvent).filter((e) => e && e.title)
-          setEvents(list)
+          setEvents(eventsRes.value.map(normalizeEvent))
         } else {
           console.warn('Failed to load events:', eventsRes.reason?.message || eventsRes.reason)
           setEvents([])
@@ -98,7 +81,7 @@ export default function HomePage() {
         }
         if (categoriesRes.status === 'fulfilled') {
           const cats = categoriesRes.value?.data
-          if (Array.isArray(cats)) setApiCategoryCount(cats.length)
+          if (Array.isArray(cats)) setCategories(cats)
         }
       } finally {
         if (mounted) setLoading(false)
@@ -108,40 +91,32 @@ export default function HomePage() {
     return () => { mounted = false }
   }, [reloadKey])
 
-  const realEvents = events
-  const displayEvents = events
-
-  const liveEvents = useMemo(() => realEvents.filter((e) => isEventLive(e)), [realEvents])
+  const liveEvents = useMemo(() => events.filter((e) => isEventLive(e)), [events])
   const upcoming = useMemo(() => {
-    const source = displayEvents.filter((e) => isUpcoming(e) || !e.start_date)
-    return [...source].sort((a, b) => getEventStartMs(a) - getEventStartMs(b))
-  }, [displayEvents])
+    const source = events.filter((e) => isUpcoming(e))
+    return source.sort((a, b) => getEventStartMs(a) - getEventStartMs(b))
+  }, [events])
 
-  const featured = useMemo(() => upcoming.slice(0, 6), [upcoming])
+  const featured = useMemo(() => upcoming.filter(e => e.is_featured).slice(0, 6), [upcoming])
   const upcomingPreview = useMemo(() => upcoming.slice(0, 6), [upcoming])
 
   const stats = useMemo(() => {
-    const source = realEvents.length > 0 ? realEvents : []
-    const cities = new Set(source.map((e) => (e.city || '').trim()).filter(Boolean))
-    const cats = new Set(source.map((e) => (e.category_name || '').trim()).filter(Boolean))
+    const cities = new Set(events.map((e) => (e.city || '').trim()).filter(Boolean))
     return {
-      total: realEvents.length,
-      categories: apiCategoryCount ?? cats.size,
+      total: events.length,
       cities: cities.size,
       live: liveEvents.length,
-      hasReal: realEvents.length > 0,
     }
-  }, [realEvents, liveEvents, apiCategoryCount])
+  }, [events, liveEvents])
 
   const categoryCards = useMemo(() => {
-    const counts = {}
-    for (const e of realEvents) {
-      const name = (e.category_name || '').trim()
-      if (!name) continue
-      counts[name.toLowerCase()] = (counts[name.toLowerCase()] || 0) + 1
-    }
-    return categoryDefs.map((c) => ({ ...c, count: counts[c.slug] ?? counts[c.name.toLowerCase()] ?? 0 }))
-  }, [realEvents])
+    const counts = new Map()
+    for (const { category } of events) counts.set(category.slug, (counts.get(category.slug) || 0) + 1)
+    return (categories ?? categoryDefs).map(c => ({
+      ...c, icon: categoryDefs.find(def => def.slug === c.slug)?.icon ?? Tag,
+      count: counts.get(c.slug) ?? 0,
+    }))
+  }, [events, categories])
 
   const handleSearch = (e) => {
     e?.preventDefault()
@@ -221,7 +196,7 @@ export default function HomePage() {
               <Tag className="input-icon" />
               <select className="select" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
                 <option value="">All categories</option>
-                {categoryDefs.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
+                {categoryCards.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
               </select>
             </div>
             <button type="submit" className="btn btn-primary search-submit">
@@ -245,8 +220,8 @@ export default function HomePage() {
             <div className="stat-item">
               <div className="stat-icon"><Tag size={22} /></div>
               <div>
-                <div className="stat-value">{dataReady && stats.hasReal ? stats.categories : categoryDefs.length}</div>
-                <div className="stat-label">{dataReady && stats.hasReal ? 'Event categories' : 'Categories to explore'}</div>
+                <div className="stat-value">{categories?.length ?? '—'}</div>
+                <div className="stat-label">Event categories</div>
               </div>
             </div>
             <div className="stat-item">
@@ -341,7 +316,7 @@ export default function HomePage() {
             <EmptyState
               icon={CalendarDays}
               title="No featured events yet"
-              message="Published events will show up here once organizers create them."
+              message="Explore upcoming events while we prepare the next selection."
               action={<Link to="/register" className="btn btn-primary">Create an event</Link>}
             />
           )}
@@ -404,7 +379,7 @@ export default function HomePage() {
                 key={cat.slug}
                 icon={cat.icon}
                 name={cat.name}
-                count={stats.hasReal ? cat.count : undefined}
+                count={dataReady ? cat.count : undefined}
                 onClick={() => navigate(`/explore?category=${encodeURIComponent(cat.slug)}`)}
               />
             ))}

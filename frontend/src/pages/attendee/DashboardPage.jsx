@@ -75,11 +75,10 @@ const listLoaders = {
 export default function AttendeeDashboard() {
   const { user } = useAuth()
   const [section, setSection] = useDashboardSection(NAV.filter(item => !['explore', 'profile'].includes(item.key)))
-  const [now] = useState(Date.now)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [summary, setSummary] = useState(null)
-  const [recent, setRecent] = useState({ registrations: [], tickets: [] })
+  const [recent, setRecent] = useState({ registrations: [], tickets: [], upcoming: [] })
   const [list, setList] = useState(null)
   // A slower overview response must not truncate a full list opened by email.
   const rows = list?.section === section ? list.rows : []
@@ -89,8 +88,7 @@ export default function AttendeeDashboard() {
   const [downloadingId, setDownloadingId] = useState(null)
   const [downloadError, setDownloadError] = useState('')
   const favorites = rows
-  const [recentNotifications, setRecentNotifications] = useState([])
-  const notifications = section === 'notifications' ? rows : recentNotifications
+  const notifications = rows
   const [confirmingCancelId, setConfirmingCancelId] = useState(null)
   const [cancelBusyId, setCancelBusyId] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -111,11 +109,13 @@ export default function AttendeeDashboard() {
         const stats = data.stats || {}
         setSummary(stats)
 
-        const regs = data.recent_registrations || []
-        setRecent({ registrations: regs, tickets: data.recent_tickets || [] })
+        setRecent({
+          registrations: data.recent_registrations || [],
+          tickets: data.recent_tickets || [],
+          upcoming: data.upcoming_registrations || [],
+        })
 
         setRecommended((data.recommended_events || []).slice(0, 4))
-        setRecentNotifications(data.notifications || [])
       } catch {
         if (mounted) setError('Could not load your dashboard data right now. Please try again.')
       } finally {
@@ -135,7 +135,6 @@ export default function AttendeeDashboard() {
       .then((res) => {
         if (!mounted) return
         const rows = normalizeList(res?.data)
-        if (section === 'notifications') setRecentNotifications(rows)
         setList({ section, key: refreshKey, rows })
       })
       .catch(() => {
@@ -144,13 +143,7 @@ export default function AttendeeDashboard() {
     return () => { mounted = false }
   }, [section, refreshKey])
 
-
-  const upcoming = recent.registrations.filter((r) => {
-    if (r.status === 'cancelled' || r.status === 'expired') return false
-    const d = r.event?.start_time || r.event?.start_datetime || r.event_start_time
-    const t = d ? new Date(d).getTime() : NaN
-    return Number.isNaN(t) ? true : t >= now
-  })
+  const upcoming = recent.upcoming
 
   const cancelBooking = async (registration) => {
     setCancelBusyId(registration.id)
@@ -158,8 +151,10 @@ export default function AttendeeDashboard() {
       await registrationsApi.cancel(registration.id)
       setConfirmingCancelId(null)
       setRefreshKey((k) => k + 1)
-    } catch {
-      setError('Could not cancel this booking. Please try again.')
+    } catch (err) {
+      setError(err.response?.data?.code === 'already_checked_in'
+        ? 'This booking cannot be cancelled because a ticket has already been used.'
+        : 'Could not cancel this booking. Please try again.')
     } finally {
       setCancelBusyId(null)
     }
@@ -199,7 +194,9 @@ export default function AttendeeDashboard() {
     return (
       <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
         <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => downloadReceipt(r)}>Receipt</button>
-        <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setConfirmingCancelId(r.id)}>Cancel booking</button>
+        {r.tickets?.some(ticket => ticket.status === 'checked_in')
+          ? <span className="db-table-muted">Checked in</span>
+          : <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setConfirmingCancelId(r.id)}>Cancel booking</button>}
       </span>
     )
   }
@@ -411,10 +408,10 @@ export default function AttendeeDashboard() {
                       <tr key={t.id}>
                         <td className="db-table-primary">{t.ticket_code || t.ticket_number || `#${t.id}`}</td>
                         <td>{t.event?.title || t.event_title || recent.tickets.find(item => item.id === t.id)?.event_title || '—'}</td>
-                        <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.status || 'active'}</span></td>
+                        <td><span className={`db-badge ${t.status === 'checked_in' ? 'green' : 'purple'}`}>{t.event_status === 'cancelled' ? 'Event cancelled' : t.status}</span></td>
                         <td className="db-table-muted">{t.created_at ? formatEventDate(t.created_at) : '—'}</td>
                         <td>
-                          <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => downloadTicketQr(t.id)} disabled={downloadingId === t.id || t.status === 'void'}>
+                          <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => downloadTicketQr(t.id)} disabled={downloadingId === t.id || t.status !== 'issued' || t.event_status !== 'published'}>
                             <Download size={14} /> {downloadingId === t.id ? '…' : 'QR'}
                           </button>
                         </td>
@@ -583,7 +580,7 @@ export default function AttendeeDashboard() {
               <p style={{ color: 'var(--text-muted)', lineHeight: 1.7 }}>Manage your account from these sections:</p>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <Link to="/attendee/profile" className="db-btn db-btn-primary db-btn-sm">Profile &amp; password</Link>
-                <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => setSection('notifications')}>Notifications{notifications.some((n) => !n.is_read) ? ` (${notifications.filter((n) => !n.is_read).length} unread)` : ''}</button>
+                <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => setSection('notifications')}>Notifications{summary?.unread_notifications > 0 ? ` (${summary.unread_notifications} unread)` : ''}</button>
                 <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setSection('saved')}>Saved events</button>
                 <button type="button" className="db-btn db-btn-ghost db-btn-sm" onClick={() => setSection('bookings')}>My bookings</button>
               </div>

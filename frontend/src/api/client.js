@@ -41,7 +41,8 @@ function http(config) {
   return api.request(config);
 }
 
-// Request interceptor to add auth token
+// Capture the current session synchronously. Logout clears local storage
+// immediately after dispatch, before an async interceptor would run.
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
@@ -51,7 +52,8 @@ api.interceptors.request.use(
     }
     return config;
   },
-  (error) => Promise.reject(error)
+  (error) => { throw error; },
+  { synchronous: true }
 );
 
 let refreshPromise = null;
@@ -117,7 +119,7 @@ api.interceptors.response.use(
       await new Promise((resolve) => setTimeout(resolve, 500));
       return api.request(config);
     }
-    if (error?.response?.status === 401) {
+    if (error?.response?.status === 401 && url !== '/auth/logout') {
       const hadToken = (() => {
         try {
           return !!localStorage.getItem('token');
@@ -155,8 +157,22 @@ export const authApi = {
     http({ method: 'post', url: '/auth/verify-email/confirm', data: { token } }),
 };
 
+// Catalogue filters, dashboard selectors and totals need the whole result.
+// Request the maximum page size so small catalogues still cost one GET.
+async function allEventPages(list, params = {}) {
+  const load = (page) => list({ ...params, page, page_size: 100 });
+  const { data } = await load(1);
+  const events = [...data.items];
+  for (let page = 2; page <= data.pages; page++) {
+    const next = await load(page);
+    events.push(...next.data.items);
+  }
+  return events;
+}
+
 export const eventsApi = {
   list: (params) => http({ method: 'get', url: '/events', params }),
+  published: (params) => allEventPages(eventsApi.list, { ...params, status: 'published' }),
   detail: (idOrSlug) => http({ method: 'get', url: `/events/${idOrSlug}` }),
   create: (data) => http({ method: 'post', url: '/events', data }),
   update: (id, data) => http({ method: 'patch', url: `/events/${id}`, data }),
@@ -235,6 +251,7 @@ export const attendanceApi = {
 
 export const organizerApi = {
   myEvents: (params) => http({ method: 'get', url: '/organizer/events', params }),
+  allEvents: () => allEventPages(organizerApi.myEvents),
   eventRegistrations: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/registrations` }),
   eventTickets: (eventId) => http({ method: 'get', url: `/organizer/events/${eventId}/tickets` }),
   exportRegistrationsCsv: (eventId) =>

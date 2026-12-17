@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
 from app.core.config import settings
+from app.core.exceptions import AppError
 from app.core.security import hash_password, verify_password
 from app.db.base import Base
 from app.db.session import get_db
@@ -23,8 +24,15 @@ from app.models.event import Event, EventStatus
 from app.models.registration import TicketType
 from app.models.ticket import Ticket
 from app.models.user import User, UserRole
+from app.schemas.event import EventUpdate
 from app.schemas.registration import RegistrationCreate
-from app.services import auth_service, email_service, registration_service
+from app.services import (
+    attendance_service,
+    auth_service,
+    email_service,
+    event_service,
+    registration_service,
+)
 from main import app
 
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
@@ -327,3 +335,104 @@ def test_concurrent_demo_payment_and_cancellation_email_once(pg_env, monkeypatch
         assert db.get(Event, event_id).available_seats == 4
         tickets = db.scalars(select(Ticket).where(Ticket.registration_id == reg_id))
         assert [ticket.status for ticket in tickets] == ["void", "void"]
+
+
+def test_capacity_edit_preserves_seats_booked_in_another_session(pg_env):
+    from tests.test_registrations import (
+        _create_category,
+        _create_published_event,
+        _make_organizer,
+    )
+
+    _, session = pg_env
+    with session() as editor:
+        host = _make_organizer(editor, "capacity@example.com")
+        category = _create_category(editor, "Capacity")
+        event = _create_published_event(
+            editor, host.id, capacity=5, category_id=category.id
+        )
+        with session() as buyer:
+            guest = User(
+                full_name="Guest",
+                email="capacity-guest@example.com",
+                password_hash=hash_password("TestBooking123"),
+            )
+            buyer.add(guest)
+            buyer.commit()
+            registration_service.register_for_event(
+                buyer,
+                event_id=event.id,
+                user=guest,
+                data=RegistrationCreate(quantity=2),
+            )
+        # The editor still has a stale, fully available Event in its identity map.
+        assert event.available_seats == 5
+        updated = event_service.update_event(
+            editor, event_id=event.id, user=host, data=EventUpdate(capacity=6)
+        )
+        assert updated.available_seats == 4
+
+
+@pytest.mark.parametrize("other_action", ["manual", "cancel"])
+def test_admission_and_competing_booking_change_are_exclusive(pg_env, other_action):
+    from tests.test_registrations import (
+        _create_category,
+        _create_published_event,
+        _make_organizer,
+    )
+
+    _, session = pg_env
+    with session() as db:
+        host = _make_organizer(db, f"host-{other_action}@example.com")
+        category = _create_category(db, f"Admission {other_action}")
+        event = _create_published_event(
+            db, host.id, capacity=1, category_id=category.id
+        )
+        event.start_time = datetime.now(UTC) + timedelta(minutes=30)
+        event.registration_close_at = event.start_time
+        guest = User(
+            full_name="Admission test",
+            email=f"guest-{other_action}@example.com",
+            password_hash=hash_password("TestAdmission123"),
+        )
+        db.add(guest)
+        db.commit()
+        booking = registration_service.register_for_event(
+            db, event_id=event.id, user=guest, data=RegistrationCreate(quantity=1)
+        )
+        ticket_id = booking.tickets[0].id
+        token = attendance_service.get_ticket_qr(db, ticket_id=ticket_id, actor=guest)
+
+    barrier = Barrier(2, timeout=10)
+
+    def attempt(action):
+        with session() as db:
+            actor = db.get(User, guest.id if action == "cancel" else host.id)
+            barrier.wait()
+            try:
+                if action == "qr":
+                    attendance_service.check_in_ticket(
+                        db, event_id=event.id, token=token["qr_token"], actor=actor
+                    )
+                elif action == "manual":
+                    attendance_service.manual_check_in(
+                        db, event_id=event.id, ticket_id=ticket_id, actor=actor
+                    )
+                else:
+                    registration_service.cancel_registration(
+                        db, registration_id=booking.id, actor=actor
+                    )
+            except AppError as exc:
+                return exc.status_code
+            return 200
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(attempt, ["qr", other_action]))
+    assert sorted(outcomes) == [200, 409]
+    cancelled = other_action == "cancel" and outcomes[1] == 200
+    with session() as db:
+        rows = attendance_service.list_attendance(db, event_id=event.id, actor=host)
+        assert len(rows) == (0 if cancelled else 1)
+        assert db.get(Event, event.id).available_seats == (1 if cancelled else 0)
+        expected_status = "void" if cancelled else "checked_in"
+        assert db.get(Ticket, ticket_id).status == expected_status

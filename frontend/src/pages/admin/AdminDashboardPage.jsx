@@ -210,9 +210,12 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [events, setEvents] = useState([])
-  const [categories, setCategories] = useState([])
-  const [venues, setVenues] = useState([])
+  const [eventData, setEvents] = useState(null)
+  const [categoryData, setCategories] = useState(null)
+  const [venueData, setVenues] = useState(null)
+  const events = eventData ?? []
+  const categories = categoryData ?? []
+  const venues = venueData ?? []
   const [usersTotal, setUsersTotal] = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [confirmKey, setConfirmKey] = useState('')
@@ -248,13 +251,13 @@ export default function AdminDashboard() {
       setLoading(true)
       setError('')
       const [evRes, catRes, venueRes, usersRes] = await Promise.allSettled([
-        organizerApi.myEvents({ page_size: 100 }),
-        categoriesApi.list(),
+        organizerApi.allEvents(),
+        categoriesApi.list({ include_inactive: true }),
         venuesApi.list(),
         adminApi.users({ page_size: 1 }),
       ])
       if (!mounted) return
-      if (evRes.status === 'fulfilled') setEvents(normalizeList(evRes.value?.data))
+      if (evRes.status === 'fulfilled') setEvents(evRes.value)
       if (catRes.status === 'fulfilled') setCategories(normalizeList(catRes.value?.data))
       if (venueRes.status === 'fulfilled') setVenues(normalizeList(venueRes.value?.data))
       if (usersRes.status === 'fulfilled') setUsersTotal(usersRes.value?.data?.total ?? null)
@@ -317,8 +320,10 @@ export default function AdminDashboard() {
         if (paySearch.trim()) params.search = paySearch.trim()
         if (payStatus) params.status = payStatus
         if (payEventId) params.event_id = Number(payEventId)
-        if (payFrom) params.date_from = new Date(payFrom).toISOString()
-        if (payTo) params.date_to = new Date(payTo).toISOString()
+        // The payment table shows Indian dates. Include the entire last day
+        // at the API's timestamp precision, independent of browser time zone.
+        if (payFrom) params.date_from = `${payFrom}T00:00:00+05:30`
+        if (payTo) params.date_to = `${payTo}T23:59:59.999999+05:30`
         const res = await adminApi.payments(params)
         if (!mounted) return
         const body = res?.data || {}
@@ -339,21 +344,21 @@ export default function AdminDashboard() {
   }, [section, payPage, paySearch, payStatus, payEventId, payFrom, payTo])
 
   const stats = useMemo(() => ({
-    events: events.length,
-    categories: categories.length,
-    venues: venues.length,
+    events: eventData?.length ?? '—',
+    categories: categoryData?.filter(c => c.is_active).length ?? '—',
+    venues: venueData?.length ?? '—',
     users: usersTotal,
     revenue: Number(paymentsData.revenue_total || 0),
-  }), [events, categories, venues, usersTotal, paymentsData])
+  }), [eventData, categoryData, venueData, usersTotal, paymentsData])
 
   const categoryChart = useMemo(() => {
     const counts = {}
-    for (const ev of events) {
+    for (const ev of eventData ?? []) {
       const name = ev.category?.name || ev.category_name || 'Uncategorized'
       counts[name] = (counts[name] || 0) + 1
     }
     return Object.entries(counts).map(([name, count]) => ({ name, events: count }))
-  }, [events])
+  }, [eventData])
 
   const runEventAction = async (ev, action) => {
     setBusyId(`${action}-${ev.id}`)
@@ -826,8 +831,8 @@ export default function AdminDashboard() {
                 {eventRowsError && <div className="db-notice warn" role="alert">{eventRowsError}</div>}
                 {attendanceSummary && (
                   <div className="db-stats-grid" style={{ marginBottom: 0 }}>
-                    <StatCard icon={Ticket} label="Tickets issued" value={attendanceSummary.total_tickets ?? attendanceSummary.tickets_issued ?? eventRows.length} meta="For selected event" />
-                    <StatCard icon={Users} label="Checked in" value={attendanceSummary.checked_in ?? '—'} meta="Attendees scanned in" tone="green" />
+                    <StatCard icon={Ticket} label="Tickets issued" value={attendanceSummary.total_issued_tickets} meta="For selected event" />
+                    <StatCard icon={Users} label="Checked in" value={attendanceSummary.total_checked_in} meta="Attendees scanned in" tone="green" />
                   </div>
                 )}
                 {eventRowsLoading ? <div className="db-skeleton" style={{ height: 120 }} /> : eventRowsError && !eventRows.length ? null : eventRows.length === 0 ? (

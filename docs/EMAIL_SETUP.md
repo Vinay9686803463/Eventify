@@ -99,6 +99,13 @@ verification, Gmail authentication and NOOP.
 
 The one-message approval has been used. Another send requires fresh approval.
 
+### Final verification — 17 December 2026
+
+- **Offline configuration: PASS.** `python scripts/test_email.py --check` reported Gmail, port 587, STARTTLS, credentials configured and Eventify sender. The private file was ignored by Git and mode `0600`. No real SMTP connection or message was needed for this review. The inbox and branding result above is the earlier approved delivery.
+- **Local regression: PASS.** The full suite included 12 tests in `test_email_features.py` and 15 in `test_email_transport.py`. Mock transport and isolated booking tests covered welcome and verification, password reset, paid confirmation, booking and event cancellation, recipient isolation, HTML/plain text, TLS failures, queue saturation, sanitized errors and failed commits. PostgreSQL races checked single reset redemption and one message per payment/cancellation transition.
+- **Playwright: 32/32** on the isolated production preview (16 at 1440 px and 16 at 360 px). Links went to private local capture. Checks included resend, verification after reload, generic recovery responses, fragment removal, invalid/used links, old refresh-token rejection, recovery from errors and the sign-in destination.
+- **Release configuration:** the checked development frontend origin is **not HTTPS**. Set the effective `FRONTEND_BASE_URL` or `FRONTEND_URL` to the actual public HTTPS frontend origin for production links. The local run does not establish the deployed host's SMTP connectivity.
+
 **Troubleshooting:** Check host/port, DNS, firewall and outbound SMTP policy for
 timeouts or disconnects. A disconnect alone does not identify an authentication
 error. For certificate errors check the hostname, clock and CA trust; never

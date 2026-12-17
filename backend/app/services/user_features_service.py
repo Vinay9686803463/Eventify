@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.exceptions import AppError
@@ -17,7 +17,7 @@ from app.models.event import Event, EventStatus
 from app.models.favorite import Favorite
 from app.models.notification import Notification
 from app.models.registration import Registration, RegistrationStatus
-from app.models.ticket import Ticket
+from app.models.ticket import Ticket, TicketStatus
 from app.models.user import User
 
 
@@ -216,30 +216,42 @@ def _notification_summary(note: Notification) -> dict:
 
 
 def get_dashboard_summary(db: Session, *, user: User) -> dict:
-    """Efficient, single-round-trip attendee dashboard summary.
+    """Return all attendee dashboard data in one HTTP response.
 
     All counts use aggregate queries; recent records use eager loading so no
     N+1 queries are issued. The caller (route dependency) already validates
     the session and scopes all reads to ``user.id``.
     """
     now = datetime.now(UTC)
+    upcoming = (
+        select(Registration.id)
+        .join(Event, Event.id == Registration.event_id)
+        .where(
+            Registration.user_id == user.id,
+            Registration.status.in_(_ACTIVE_REGISTRATION_STATUSES),
+            or_(Registration.expires_at.is_(None), Registration.expires_at > now),
+            Event.status == EventStatus.PUBLISHED.value,
+            Event.is_active.is_(True),
+            Event.start_time > now,
+        )
+    )
 
     # Single aggregate round-trip for all counts (subqueries) — important
     # when each Neon round-trip costs hundreds of ms.
     counts_row = db.execute(
         select(
             func.count(Registration.id),
-            select(func.count(Registration.id))
+            select(func.count()).select_from(upcoming.subquery()).scalar_subquery(),
+            select(func.count(Ticket.id))
+            .join(Registration, Ticket.registration_id == Registration.id)
             .join(Event, Event.id == Registration.event_id)
             .where(
                 Registration.user_id == user.id,
-                Registration.status.in_(_ACTIVE_REGISTRATION_STATUSES),
-                Event.start_time > now,
+                Registration.status == RegistrationStatus.CONFIRMED.value,
+                Ticket.status == TicketStatus.ISSUED.value,
+                Event.status == EventStatus.PUBLISHED.value,
+                Event.is_active.is_(True),
             )
-            .scalar_subquery(),
-            select(func.count(Ticket.id))
-            .join(Registration, Ticket.registration_id == Registration.id)
-            .where(Registration.user_id == user.id)
             .scalar_subquery(),
             select(func.count(Favorite.id))
             .where(Favorite.user_id == user.id)
@@ -260,16 +272,27 @@ def get_dashboard_summary(db: Session, *, user: User) -> dict:
         unread_notifications,
     ) = (int(v or 0) for v in counts_row)
 
-    recent_registrations = [
-        _registration_summary(reg)
-        for reg in db.scalars(
-            select(Registration)
-            .options(joinedload(Registration.event).joinedload(Event.venue))
-            .where(Registration.user_id == user.id)
-            .order_by(Registration.created_at.desc(), Registration.id.desc())
-            .limit(5)
-        )
-    ]
+    # The next booking can be older than the five most recent registrations.
+    # Fetch both small sets in one query and retain the history separately.
+    recent_ids = (
+        select(Registration.id)
+        .where(Registration.user_id == user.id)
+        .order_by(Registration.created_at.desc(), Registration.id.desc())
+        .limit(5)
+    )
+    next_ids = upcoming.order_by(Event.start_time, Registration.id).limit(4).subquery()
+    rows = db.execute(
+        select(Registration, next_ids.c.id)
+        .outerjoin(next_ids, Registration.id == next_ids.c.id)
+        .options(joinedload(Registration.event).joinedload(Event.venue))
+        .where(or_(Registration.id.in_(recent_ids), next_ids.c.id.is_not(None)))
+        .order_by(Registration.created_at.desc(), Registration.id.desc())
+    ).all()
+    recent_registrations = [_registration_summary(reg) for reg, _ in rows[:5]]
+    next_bookings = sorted(
+        (reg for reg, upcoming_id in rows if upcoming_id is not None),
+        key=lambda reg: (reg.event.start_time, reg.id),
+    )
 
     recent_tickets = [
         _ticket_summary(ticket)
@@ -317,6 +340,7 @@ def get_dashboard_summary(db: Session, *, user: User) -> dict:
             "unread_notifications": unread_notifications,
         },
         "recent_registrations": recent_registrations,
+        "upcoming_registrations": [_registration_summary(reg) for reg in next_bookings],
         "recent_tickets": recent_tickets,
         "notifications": notifications,
         "recommended_events": recommended,

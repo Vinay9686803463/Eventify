@@ -13,6 +13,8 @@ Eventify is a full-stack event discovery, management, and ticket-booking platfor
 
 **Live demo:** _Coming soon — deployment in preparation (see [Deployment](#deployment))._
 
+**Steps 1–4 review (17 Dec 2026):** See the [final verification record](docs/WEBSITE_AUDIT.md#final-verification--17-december-2026), [email checks](docs/EMAIL_SETUP.md), [physical QR results](docs/QR_SCANNER_TESTING.md) and [UI/accessibility matrix](docs/UI_ACCESSIBILITY_AUDIT.md). Verification used isolated databases and a local production build. Public HTTPS configuration and hosted behavior are separate release checks.
+
 ---
 
 ## Key features
@@ -23,12 +25,12 @@ Eventify is a full-stack event discovery, management, and ticket-booking platfor
 - Free instant registration; paid booking via a **simulated** demo checkout (no card data collected)
 - Booking confirmation page with per-ticket QR downloads (PNG/SVG)
 - Dashboard: Overview, My Registrations, My Bookings, My Tickets (with QR download), Payment History, Saved Events (favorites synced to the account), Notifications
-- Booking cancellation with seat release; profile editing and secure password change
+- Booking cancellation with seat release before any ticket is checked in; profile editing and secure password change
 
 **Organizers**
 - Create/edit/publish/cancel events; manage ticket types (price, quantity, activation)
-- Per-event registrations and attendee lists; revenue analytics with charts (Recharts)
-- **QR check-in**: live camera scanning (`html5-qrcode`), QR image upload, or manual token/ticket-ID entry — always with explicit confirmation, server-enforced check-in window, and automatic duplicate-scan rejection
+- Per-event registrations and attendee lists; organizer-scoped confirmed demo revenue and registration charts
+- **QR check-in**: camera scanning (`html5-qrcode`), QR image upload or pasted token with explicit admission confirmation; separate manual ticket-ID action. Both methods enforce ownership, the check-in window and duplicate rejection.
 
 **Admins**
 - Platform dashboard, searchable/paginated user management (roles, activation; last-admin and self-protection guards)
@@ -70,14 +72,15 @@ flowchart LR
 
 ## Database architecture
 
-Alembic migrations (current head `d1e2f3a4b5c6`):
+Alembic migrations (current head `f1a2b3c4d5e6`):
 
 | Revision | Purpose |
 |---|---|
-| `3ae253bd2654` | `users` table (applied first; never modified afterwards) |
+| `3ae253bd2654` | Initial `users` table |
 | `b7c8d9e0f1a2` | Categories, venues, events, ticket types, registrations, tickets, waitlist |
 | `c9d0e1f2a3b4` | QR attendance audit (`ticket_checkins`) |
 | `d1e2f3a4b5c6` | Planned platform tables (organizers, bookings, payments, favorites, notifications, …) |
+| `f1a2b3c4d5e6` | Email verification fields on `users` |
 
 Design notes:
 - Integer primary keys throughout (no UUIDs); foreign keys with explicit `ondelete` behavior; check constraints for capacity, prices, and status values.
@@ -88,7 +91,7 @@ Design notes:
 
 **Booking:** select ticket type & quantity → checkout (simulated payment notice, no card fields) → server creates registration (free = confirmed instantly; paid = pending with 15-minute reservation) → demo payment `success` confirms and issues one unique ticket per admission, `failed`/`cancelled` cancels and releases seats → confirmation page with QR downloads.
 
-**QR tickets:** each ticket gets an HMAC-SHA256-signed token (ticket/event/registration IDs only — no personal data). Organizers verify (`/tickets/verify`, read-only) then check in (`/check-in`, row-locked, unique audit row). Duplicate scans are rejected atomically; cancelling a booking voids its tickets.
+**QR tickets:** each ticket gets an HMAC-SHA256-signed token containing version, ticket and event IDs, booking reference and issue time. Organizers verify (`/events/{id}/tickets/verify`, read-only) then check in (`/events/{id}/check-in`, row-locked, unique audit row). Cancelling an unused booking voids its tickets. Once any ticket is used, the booking cannot release those seats.
 
 ## Getting started (Linux)
 
@@ -124,9 +127,9 @@ VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1
 ```bash
 cd backend
 python -m alembic upgrade head     # apply migrations (review first!)
-python -m alembic current          # confirm revision = d1e2f3a4b5c6 (head)
+python -m alembic current          # confirm revision = f1a2b3c4d5e6 (head)
 python scripts/seed_demo_data.py            # dry-run (no writes)
-SEED_ALLOW_REMOTE=1 python scripts/seed_demo_data.py --execute   # demo data
+python scripts/seed_demo_data.py --execute   # local development DB only
 ```
 
 The seed is idempotent (safe to re-run) and creates 10 categories, 8 venues, 2 demo organizer accounts, 26 clearly-labeled demo events, and 36 ticket types. It refuses to write to a remote database unless `SEED_ALLOW_REMOTE=1` is set — demo organizer passwords are development-only; set `SEED_ORGANIZER_PASSWORD` or delete demo accounts before any public deployment.
@@ -145,8 +148,8 @@ Frontend: <http://localhost:5173> · API docs (Swagger): <http://127.0.0.1:8000/
 ### Testing & linting
 
 ```bash
-cd backend && python -m ruff check . && python -m ruff format --check . && python -m pytest
-cd frontend && npm run lint && npm run lint:ox && npm run build && npm audit
+(cd backend && python -m ruff check . && python -m ruff format --check . && python -m pytest)
+(cd frontend && npm run lint && npm run lint:ox && npm run build && npm audit)
 ```
 
 Backend tests use isolated SQLite and a temporary Unix-socket PostgreSQL cluster for concurrency checks (PostgreSQL 18 binaries required). Pytest overrides the database and mail settings before importing the application. SMTP is disabled or mocked. See [email browser tests](docs/EMAIL_SETUP.md#isolated-browser-test) for Playwright setup.
@@ -191,7 +194,8 @@ Screenshots captured during authenticated browser testing live in [`docs/screens
 
 - Payments are **simulated demo payments** only; no payment gateway is integrated and no real charges occur.
 - Seeded events are labeled demo content with fixed 2027 dates for development.
-- Camera QR scanning uses `html5-qrcode`; the scanner has been hardened for lifecycle, permissions, and duplicate-scan handling. Physical camera verification on real devices is still pending (manual token entry and QR image upload are fully functional fallbacks). See `docs/QR_SCANNER_TESTING.md`.
+- Both physical laptop and phone QR scans passed, including duplicate rejection. Camera access requires HTTPS or loopback. [Scanner evidence and USB cleanup status](docs/QR_SCANNER_TESTING.md).
+- The browser checks use Chromium. Screen-reader behavior, touch ergonomics and other browser engines still need manual review.
 - Organizer event cover images are URL-based (validated `http(s)://` or root-relative `/…` paths served from `frontend/public/images/`); persistent object storage uploads are not implemented — do not rely on ephemeral host filesystems for uploads.
 - The `bookings`/`payments` tables are schema-only (planned platform tables); the registration flow above is the live system.
 - Notifications are created by domain flows only; there is no admin broadcast composer yet.

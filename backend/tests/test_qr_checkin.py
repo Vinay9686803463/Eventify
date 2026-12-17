@@ -200,6 +200,17 @@ def test_closed_event_rejects_qr_and_manual_checkin(client, db_session, cancelle
     ]
     if cancelled:
         assert client.post(f"{path}/cancel", headers=org).status_code == 200
+        download = client.get(f"/api/v1/tickets/{ticket_id}/download", headers=guest)
+        assert download.status_code == 409
+        verify = client.post(
+            f"{path}/tickets/verify", json={"qr_token": token}, headers=org
+        )
+        assert verify.status_code == 409
+        tickets = client.get("/api/v1/tickets/me", headers=guest).json()
+        detail = client.get(
+            f"/api/v1/registrations/{booking.json()['id']}", headers=guest
+        ).json()
+        assert tickets[0]["event_status"] == detail["event_status"] == "cancelled"
     for suffix, payload in [
         ("", {"qr_token": token}),
         ("/manual", {"ticket_id": ticket_id}),
@@ -210,6 +221,33 @@ def test_closed_event_rejects_qr_and_manual_checkin(client, db_session, cancelle
         reason = "Event is cancelled" if cancelled else "not within the check-in window"
         assert reason in result.json()["detail"]
     assert client.get(f"{path}/attendance", headers=org).json() == []
+
+
+def test_other_organizer_cannot_verify_or_admit_ticket(client, db_session):
+    for name, role in (
+        ("host", "organizer"),
+        ("other", "organizer"),
+        ("guest", "attendee"),
+    ):
+        _mk_user(db_session, f"{name}@example.com", role)
+    owner = _login(client, "host@example.com")
+    other = _login(client, "other@example.com")
+    guest = _login(client, "guest@example.com")
+    event, tt = _seed_event(client, db_session, owner)
+    path = f"/api/v1/events/{event['id']}"
+    reg = client.post(
+        f"{path}/register", json={"ticket_type_id": tt["id"]}, headers=guest
+    ).json()
+    ticket_id = reg["tickets"][0]["id"]
+    qr = client.get(f"/api/v1/tickets/{ticket_id}/qr", headers=guest).json()
+    for route, body in (
+        ("tickets/verify", {"qr_token": qr["qr_token"]}),
+        ("check-in", {"qr_token": qr["qr_token"]}),
+        ("check-in/manual", {"ticket_id": ticket_id}),
+    ):
+        response = client.post(f"{path}/{route}", json=body, headers=other)
+        assert response.status_code == 403
+    assert client.get(f"{path}/attendance", headers=owner).json() == []
 
 
 def test_manual_checkin_and_attendance_summary(client, db_session):
@@ -224,7 +262,7 @@ def test_manual_checkin_and_attendance_summary(client, db_session):
 
     r1 = client.post(
         f"/api/v1/events/{event['id']}/register",
-        json={"ticket_type_id": tt["id"], "quantity": 1},
+        json={"ticket_type_id": tt["id"], "quantity": 2},
         headers=a_h,
     ).json()
     client.post(
@@ -241,14 +279,24 @@ def test_manual_checkin_and_attendance_summary(client, db_session):
     )
     assert manual.status_code == 200, manual.text
 
+    # One guest has entered on a two-ticket booking. Cancelling the whole
+    # booking must not resell that seat or invalidate the attendance record.
+    cancel = client.post(f"/api/v1/registrations/{r1['id']}/cancel", headers=a_h)
+    assert cancel.status_code == 409
+    detail = client.get(f"/api/v1/events/{event['id']}", headers=org_h).json()
+    assert detail["available_seats"] == 7
+    stats = client.get("/api/v1/attendee/dashboard", headers=a_h).json()["stats"]
+    assert stats["tickets"] == 1
+
     summary = client.get(
         f"/api/v1/events/{event['id']}/attendance/summary", headers=org_h
     )
     assert summary.status_code == 200
     body = summary.json()
-    assert body["total_issued_tickets"] == 2
+    assert body["total_confirmed_registrations"] == 2
+    assert body["total_issued_tickets"] == 3
     assert body["total_checked_in"] == 1
-    assert body["remaining_eligible_tickets"] == 1
+    assert body["remaining_eligible_tickets"] == 2
 
     export = client.get(
         f"/api/v1/events/{event['id']}/attendance/export", headers=org_h

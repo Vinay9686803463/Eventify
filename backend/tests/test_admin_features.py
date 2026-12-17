@@ -159,6 +159,11 @@ def test_banner_url_validation(client, db_session, register):
     )
     assert resp.status_code == 201, resp.text
     assert resp.json()["banner_url"] == "/images/event-music.jpg"
+    event_id = resp.json()["id"]
+    assert client.post(f"/api/v1/events/{event_id}/publish", headers=org_h).is_success
+    card = client.get("/api/v1/events").json()["items"][0]
+    assert card["banner_url"] == "/images/event-music.jpg"
+    assert "online_meeting_url" not in card
 
     resp = client.post(
         "/api/v1/events",

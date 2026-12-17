@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.models.category import Category
 from app.models.event import Event, EventStatus
-from app.models.registration import TicketType
+from app.models.registration import Registration, TicketType
 from app.models.ticket import Ticket
 from app.models.user import User, UserRole
 
@@ -298,6 +298,85 @@ def test_waitlist_join_and_leave(client, db_session, register):
     assert w3.status_code == 201
 
 
+def test_ticket_type_visibility_for_drafts_and_inactive_types(client, db_session):
+    org = _make_organizer(db_session)
+    other = _make_organizer(db_session, "other@example.com")
+    event = _create_published_event(db_session, org.id)
+    ticket = _create_ticket_type(db_session, event.id)
+    event.status = "draft"
+    ticket.is_active = False
+    db_session.commit()
+    owner = _auth_headers(client, org.email)
+    outsider = _auth_headers(client, other.email)
+    path = f"/api/v1/events/{event.id}/ticket-types"
+    all_types = f"{path}?include_inactive=true"
+    assert client.get(path).status_code == 404
+    assert client.get(all_types, headers=outsider).status_code == 404
+    assert client.get(all_types, headers=owner).status_code == 200
+    assert client.post(f"/api/v1/events/{event.id}/publish", headers=owner).is_success
+    assert client.get(path).json() == []
+    assert client.get(all_types).status_code == 403
+    assert client.get(all_types, headers=outsider).status_code == 403
+    assert client.get(all_types, headers=owner).json()[0]["id"] == ticket.id
+    org.role = UserRole.ATTENDEE.value
+    db_session.commit()
+    assert client.get(all_types, headers=owner).status_code == 403
+    event.is_active = False
+    db_session.commit()
+    assert client.get(path).status_code == 404
+
+
+def test_cancellation_promotes_a_returning_waitlisted_attendee(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    event = _create_published_event(db_session, org.id, capacity=1)
+    register(email="returning@example.com")
+    register(email="other@example.com")
+    first = _auth_headers(client, "returning@example.com")
+    second = _auth_headers(client, "other@example.com")
+    path = f"/api/v1/events/{event.id}"
+    original = client.post(f"{path}/register", json={}, headers=first).json()
+    cancel = "/api/v1/registrations/{}/cancel"
+    assert client.post(cancel.format(original["id"]), headers=first).is_success
+    other = client.post(f"{path}/register", json={}, headers=second).json()
+    assert client.post(f"{path}/waitlist", headers=first).status_code == 201
+    assert client.post(cancel.format(other["id"]), headers=second).is_success
+    (promoted,) = client.get("/api/v1/registrations/me", headers=first).json()
+    assert promoted["status"] == "confirmed"
+    assert promoted["registration_number"] != original["registration_number"]
+    assert [t["status"] for t in promoted["tickets"]] == ["issued"]
+    assert client.get(f"{path}/availability").json()["available_seats"] == 0
+
+
+def test_expired_payment_attempt_offers_seat_to_waitlist(client, db_session, register):
+    org = _make_organizer(db_session)
+    event = _create_published_event(
+        db_session, org.id, capacity=1, is_free=False, base_price="150"
+    )
+    register(email="first@example.com")
+    register(email="second@example.com")
+    first = _auth_headers(client, "first@example.com")
+    second = _auth_headers(client, "second@example.com")
+    path = f"/api/v1/events/{event.id}"
+    pending = client.post(f"{path}/register", json={}, headers=first).json()
+    assert client.post(f"{path}/waitlist", headers=second).status_code == 201
+    reservation = db_session.get(Registration, pending["id"])
+    reservation.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    db_session.commit()
+    late = client.post(
+        f"/api/v1/registrations/{pending['id']}/payment-demo",
+        json={"outcome": "success"},
+        headers=first,
+    )
+    assert late.status_code == 409
+    assert db_session.get(Registration, pending["id"]).status == "expired"
+    assert client.get("/api/v1/tickets/me", headers=first).json() == []
+    bookings = client.get("/api/v1/registrations/me", headers=second).json()
+    assert [r["status"] for r in bookings] == ["pending"]
+    assert client.get(f"{path}/availability").json()["available_seats"] == 0
+
+
 def test_ticket_ownership_and_organizer_access(client, db_session, register):
     org = _make_organizer(db_session, email="org2@example.com")
     _make_organizer(db_session, email="org3@example.com")
@@ -483,3 +562,95 @@ def test_attendee_dashboard_summary_scoped_counts(client, db_session, register):
     assert data["recent_registrations"][0]["event"]["title"] == "Test Event"
     # Unauthenticated must be rejected
     assert client.get("/api/v1/attendee/dashboard").status_code == 401
+
+
+def test_dashboard_excludes_cancelled_bookings_and_events(client, db_session, register):
+    org = _make_organizer(db_session)
+    register(email="history@example.com")
+    attendee = _auth_headers(client, "history@example.com")
+    host = _auth_headers(client, org.email)
+    category = _create_category(db_session)
+    for cancel_event in (False, True):
+        event = _create_published_event(db_session, org.id, category_id=category.id)
+        tt = _create_ticket_type(db_session, event.id)
+        booking = client.post(
+            f"/api/v1/events/{event.id}/register",
+            json={"ticket_type_id": tt.id, "quantity": 2},
+            headers=attendee,
+        )
+        assert booking.status_code == 201
+        if cancel_event:
+            path = f"/api/v1/events/{event.id}/cancel"
+        else:
+            path = f"/api/v1/registrations/{booking.json()['id']}/cancel"
+        assert client.post(path, headers=host if cancel_event else attendee).is_success
+
+    data = client.get("/api/v1/attendee/dashboard", headers=attendee).json()
+    assert data["stats"]["registrations"] == 2  # history remains available
+    assert data["stats"]["upcoming_events"] == 0
+    assert data["stats"]["tickets"] == 0
+    assert data["upcoming_registrations"] == []
+
+
+def test_next_booking_can_be_outside_recent_history(client, db_session, register):
+    org = _make_organizer(db_session)
+    category = _create_category(db_session)
+    register(email="upcoming@example.com")
+    headers = _auth_headers(client, "upcoming@example.com")
+    ids = []
+    for i in range(6):
+        event = _create_published_event(db_session, org.id, category_id=category.id)
+        event.start_time += timedelta(days=i)
+        event.end_time += timedelta(days=i)
+        tt = _create_ticket_type(db_session, event.id)
+        booking = client.post(
+            f"/api/v1/events/{event.id}/register",
+            json={"ticket_type_id": tt.id},
+            headers=headers,
+        )
+        assert booking.status_code == 201
+        ids.append(booking.json()["id"])
+    dashboard = client.get("/api/v1/attendee/dashboard", headers=headers).json()
+    assert dashboard["stats"]["upcoming_events"] == 6
+    assert [r["id"] for r in dashboard["upcoming_registrations"]] == ids[:4]
+    assert [r["id"] for r in dashboard["recent_registrations"]] == ids[:0:-1]
+
+
+def test_managed_event_totals_are_private_and_confirmed_only(
+    client, db_session, register
+):
+    org = _make_organizer(db_session)
+    other = _make_organizer(db_session, "other-host@example.com")
+    event = _create_published_event(
+        db_session, org.id, is_free=False, base_price="12.50"
+    )
+    tt = _create_ticket_type(db_session, event.id, price="12.50")
+    _create_published_event(db_session, other.id, category_id=event.category_id)
+    for outcome in ("success", "failed", "pending"):
+        email = f"{outcome}@example.com"
+        register(email=email)
+        attendee = _auth_headers(client, email)
+        booking = client.post(
+            f"/api/v1/events/{event.id}/register",
+            json={"ticket_type_id": tt.id, "quantity": 2},
+            headers=attendee,
+        )
+        assert booking.status_code == 201
+        if outcome != "pending":
+            assert client.post(
+                f"/api/v1/registrations/{booking.json()['id']}/payment-demo",
+                json={"outcome": outcome},
+                headers=attendee,
+            ).is_success
+
+    path = "/api/v1/organizer/events"
+    assert client.get(path, headers=attendee).status_code == 403
+    owner = client.get(path, headers=_auth_headers(client, org.email)).json()
+    assert owner["total"] == 1
+    assert owner["items"][0]["registration_count"] == 3
+    assert Decimal(owner["items"][0]["confirmed_revenue"]) == Decimal("25")
+    other_page = client.get(path, headers=_auth_headers(client, other.email)).json()
+    assert other_page["items"][0]["registration_count"] == 0
+    assert Decimal(other_page["items"][0]["confirmed_revenue"]) == 0
+    for row in client.get("/api/v1/events").json()["items"]:
+        assert "confirmed_revenue" not in row and "registration_count" not in row

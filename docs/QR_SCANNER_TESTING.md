@@ -18,6 +18,16 @@ admissions, exactly one per ticket**. Both display PNGs are now used.
 | Laptop duplicate check-in | **PASS** — repeating check-in returned **HTTP 409 Conflict** with **Already checked in**. **Recent scans** displayed **Duplicate scan rejected**. |
 | Phone scanning a laptop display | **PASS** — the user confirmed physical QR detection, valid verification, admission, duplicate rejection and camera stop. PostgreSQL recorded one QR admission for lab ticket #1 at 00:25:23 IST on 17 Dec 2026. |
 
+### Final regression and cleanup — 17 December 2026
+
+The two physical results above are retained. The follow-up used test-only signed tickets and simulated media. No fresh hardware scan was requested.
+
+- **Backend:** 6 QR/check-in cases plus two PostgreSQL admission races in the full pytest run. A different organizer cannot verify, scan or manually admit another organizer's ticket. Cancelled events reject new QR downloads, verification and both admission methods. An invalid signature, mismatched event or closed admission window cannot create an attendance row.
+- **Inventory:** QR versus manual admission yields one success and one conflict. QR versus booking cancellation also allows only one transition. Once any guest on a booking enters, cancelling the whole booking returns 409, preserving the audit row and occupied seats. Attendance counts confirmed registrations separately from non-void tickets.
+- **Camera:** `responsive-axe.mjs --scanner` exercised rear → front → rear requests, prior-track release, nonzero preview/canvas and explicit stop at all six widths. At 360 px it also exercised page hide and leaving the scanner. An immediate page hide previously interrupted the library's pending `play()`; cleanup now ends the tracks before detaching the starting video. All six streaming views and the idle scan had zero axe violations. A simulated device verifies the requested mode, not a second physical lens.
+- **Host cleanup: PASS.** The old physical lab directory, database socket, process and listener on port 15173 were absent. No ADB daemon remained on the host.
+- **Device-side cleanup: unconfirmed.** `adb reverse --list` returned `no devices/emulators found`. With the same authorized phone connected, check `adb reverse --list`; if the test mapping remains, remove only `tcp:15173` using `adb reverse --remove tcp:15173` and confirm it is absent. This is separate from the successful admissions.
+
 ## Architecture
 
 The QR scanner lives in `QrScannerPanel` inside `frontend/src/pages/organizer/OrganizerDashboardPage.jsx`.
@@ -148,8 +158,7 @@ A retry is available by pressing **Start Camera** again. QR image upload and man
 
 ## Check-in window
 
-The server enforces a check-in window around the event start and end times.
-The window is not disabled for testing.
+The server enforces the configured check-in window (defaults: 120 minutes before start through 180 minutes after end). The event must be active and published. Verifying a token does not itself admit a guest. The window was not disabled for testing.
 
 ## Camera troubleshooting
 
@@ -159,7 +168,7 @@ The window is not disabled for testing.
 - Use HTTPS for non-localhost origins.
 - Fall back to QR image upload or manual token entry.
 
-## Focused regression results
+## Earlier focused regression results (physical lab)
 
 - **9 backend tests passed** (5 QR/check-in tests and 4 related ticket,
   access and payment tests). One existing Starlette `TestClient` deprecation

@@ -26,6 +26,7 @@ from app.schemas.event import (
     EventStatusChange,
     EventSummary,
     EventUpdate,
+    ManagedEventSummary,
 )
 from app.schemas.pagination import Page, PaginationParams
 from app.schemas.registration import (
@@ -39,6 +40,7 @@ from app.schemas.registration import (
     WaitlistResponse,
 )
 from app.services import event_service, registration_service
+from app.services.common import forbidden
 
 router = APIRouter(tags=["Events"])
 
@@ -92,7 +94,7 @@ def list_events(
 
 @router.get(
     "/organizer/events",
-    response_model=Page[EventSummary],
+    response_model=Page[ManagedEventSummary],
     summary="List the organizer's events",
     description=(
         "Organizers see their own draft, published, cancelled and completed "
@@ -315,14 +317,21 @@ def event_availability(event_id: int, db: DatabaseSession):
     "/events/{event_id}/ticket-types",
     response_model=list[TicketTypeResponse],
     summary="List ticket types",
-    responses=merge(NOT_FOUND),
+    description=(
+        "Only the owning organizer or an administrator can include "
+        "inactive or scheduled ticket types."
+    ),
+    responses=merge(FORBIDDEN, NOT_FOUND),
 )
 def list_ticket_types(
     event_id: int,
     db: DatabaseSession,
+    user: OptionalUser,
     include_inactive: bool = Query(False),
 ):
-    event_service.get_event(db, event_id)
+    event = event_service.get_event(db, event_id, user=user)
+    if include_inactive and not event_service.can_manage_event(user, event):
+        raise forbidden("Only event managers can list inactive ticket types")
     return registration_service.list_event_ticket_types(
         db,
         event_id,
@@ -350,7 +359,7 @@ def create_ticket_type(
     db: DatabaseSession,
     user: OrganizerUser,
 ):
-    event = event_service.get_event_for_management(db, event_id)
+    event = event_service.get_event_for_management(db, event_id, for_update=True)
     return registration_service.create_ticket_type(
         db,
         event=event,
@@ -379,7 +388,7 @@ def update_ticket_type(
     db: DatabaseSession,
     user: OrganizerUser,
 ):
-    event = event_service.get_event_for_management(db, event_id)
+    event = event_service.get_event_for_management(db, event_id, for_update=True)
     ticket_type = registration_service._ticket_type_or_404(
         db,
         event_id,

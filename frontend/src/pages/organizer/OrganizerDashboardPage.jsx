@@ -89,6 +89,29 @@ async function resampleTicket(file) {
   return new File([blob], 'ticket.png', { type: 'image/png' })
 }
 
+async function releaseCamera({ scanner, reader }) {
+  const video = reader?.querySelector('video')
+  if (!scanner || !video) return // still importing or requesting permission
+  if (!scanner.isScanning) {
+    // start() resolves before the library's play() promise. End the tracks
+    // immediately, but don't remove a starting video or start a late scan loop.
+    const settled = new Promise(resolve => {
+      const timeout = window.setTimeout(resolve, 500)
+      video.addEventListener('playing', event => {
+        event.stopImmediatePropagation()
+        window.clearTimeout(timeout)
+        resolve()
+      }, { capture: true, once: true })
+    })
+    video.srcObject?.getTracks().forEach(track => track.stop())
+    await settled
+  }
+  try { await scanner.stop() } catch { /* already stopped */ }
+  if (reader.isConnected) {
+    try { scanner.clear() } catch { /* nothing to clear */ }
+  }
+}
+
 function QrScannerPanel({ events }) {
   const [eventId, setEventId] = useState('')
   const [token, setToken] = useState('')
@@ -119,16 +142,13 @@ function QrScannerPanel({ events }) {
   }
 
   const stopCamera = useCallback(async () => {
-    const scanner = scannerRef.current
+    const camera = scannerRef.current
     // Invalidate pending decode callbacks before awaiting the device.
     scannerRef.current = null
     setCameraOn(false)
-    if (scanner) {
+    if (camera) {
       setCameraBusy(true)
-      try { await scanner.stop() } catch { /* already stopped */ }
-      if (readerRef.current) {
-        try { scanner.clear() } catch { /* nothing to clear */ }
-      }
+      await releaseCamera(camera)
     }
     setCameraBusy(false)
   }, [])
@@ -161,13 +181,13 @@ function QrScannerPanel({ events }) {
       setCameraBusy(false)
       return
     }
+    const camera = { reader: readerRef.current, scanner: null }
+    scannerRef.current = camera
     try {
       const { Html5Qrcode } = await import('html5-qrcode')
-      const reader = readerRef.current
-      if (!reader) return
-      const scanner = new Html5Qrcode(reader.id)
-      scannerRef.current = scanner
-      await scanner.start(
+      if (scannerRef.current !== camera || !camera.reader?.isConnected) return
+      camera.scanner = new Html5Qrcode(camera.reader.id)
+      await camera.scanner.start(
         { facingMode: mode },
         {
           fps: 10,
@@ -177,27 +197,20 @@ function QrScannerPanel({ events }) {
           },
         },
         (decodedText) => {
-          if (scannerRef.current !== scanner) return
+          if (scannerRef.current !== camera) return
           handleDecoded(decodedText, 'the camera')
           void stopCamera()
         },
         () => { /* per-frame decode failures are expected; keep scanning */ }
       )
       // Permission can be granted after the user has left the panel.
-      if (scannerRef.current !== scanner) {
-        if (!reader.isConnected) {
-          // Let play() settle without removing its video or letting the library
-          // initialize a scan loop on a detached, zero-width element.
-          const video = reader.querySelector('video')
-          video?.addEventListener('playing', event => event.stopImmediatePropagation(), { capture: true, once: true })
-          video?.srcObject?.getTracks().forEach(track => track.stop())
-        } else {
-          try { await scanner.stop() } catch { /* already stopped */ }
-        }
+      if (scannerRef.current !== camera) {
+        await releaseCamera(camera)
         return
       }
       setCameraOn(true)
     } catch (err) {
+      if (scannerRef.current !== camera) return
       const name = err?.name || ''
       const text = String(err || '')
       let message = 'Camera could not be started. Check permissions and try again, or paste the token manually.'
@@ -477,6 +490,30 @@ function toLocalInput(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+function EventEditor({ eventId, ...props }) {
+  const [initial, setInitial] = useState(null)
+  const [failed, setFailed] = useState(false)
+
+  // The list omits the description, cover and private meeting link. Never
+  // initialize an edit form with empty values for those fields.
+  useEffect(() => {
+    if (!eventId) return
+    let mounted = true
+    eventsApi.detail(eventId)
+      .then(({ data }) => { if (mounted) setInitial(data) })
+      .catch(() => { if (mounted) setFailed(true) })
+    return () => { mounted = false }
+  }, [eventId])
+
+  if (failed) return (
+    <div className="db-notice warn" role="alert">
+      Could not load event details. <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={props.onCancel}>Back to My Events</button>
+    </div>
+  )
+  if (eventId && !initial) return <div className="db-skeleton" role="status" aria-label="Loading event details" style={{ height: 180 }} />
+  return <EventFormPanel initial={initial} {...props} />
+}
+
 function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel }) {
   const isEdit = Boolean(initial?.id)
   const [form, setForm] = useState(() => ({
@@ -526,6 +563,12 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
       online_meeting_url: form.online_meeting_url || null,
     }
     if (form.slug.trim()) payload.slug = form.slug.trim()
+    if (isEdit) {
+      // datetime-local displays minutes; keep the original seconds on unrelated edits.
+      for (const key of ['start_datetime', 'end_datetime']) {
+        if (form[key] === toLocalInput(initial[key])) delete payload[key]
+      }
+    }
     if (!isEdit && !payload.venue_id) delete payload.venue_id
     setBusy(true)
     try {
@@ -626,8 +669,8 @@ function EventFormPanel({ initial = null, categories, venues, onSaved, onCancel 
   )
 }
 
-function TicketTypesPanel({ event, onChanged }) {
-  const [types, setTypes] = useState([])
+function TicketTypesPanel({ event }) {
+  const [types, setTypes] = useState(null)
   const [loading, setLoading] = useState(true)
   const [name, setName] = useState('')
   const [price, setPrice] = useState('0')
@@ -642,11 +685,15 @@ function TicketTypesPanel({ event, onChanged }) {
     let mounted = true
     const load = async () => {
       setLoading(true)
+      setPanelError('')
       try {
-        const res = await eventsApi.ticketTypes(event.id)
+        const res = await eventsApi.ticketTypes(event.id, { include_inactive: true })
         if (mounted) setTypes(normalizeList(res?.data))
       } catch {
-        if (mounted) setPanelError('Could not load ticket types.')
+        if (mounted) {
+          setTypes(null)
+          setPanelError('Could not load ticket types.')
+        }
       } finally {
         if (mounted) setLoading(false)
       }
@@ -668,7 +715,6 @@ function TicketTypesPanel({ event, onChanged }) {
       })
       setName(''); setPrice('0'); setQuantity('')
       reload()
-      onChanged?.()
     } catch (err) {
       const msg = err?.response?.data?.detail || 'Could not create ticket type.'
       setPanelError(typeof msg === 'string' ? msg : 'Could not create ticket type.')
@@ -678,12 +724,15 @@ function TicketTypesPanel({ event, onChanged }) {
   }
 
   const toggleActive = async (tt) => {
+    setBusy(true)
+    setPanelError('')
     try {
       await eventsApi.updateTicketType(event.id, tt.id, { is_active: tt.is_active === false })
       reload()
-      onChanged?.()
     } catch {
       setPanelError('Could not update ticket type.')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -693,8 +742,10 @@ function TicketTypesPanel({ event, onChanged }) {
 
   return (
     <div style={{ display: 'grid', gap: 18 }}>
-      {panelError && <div className="db-notice warn" role="alert">{panelError}</div>}
-      {loading ? <div className="db-skeleton" role="status" aria-label="Loading ticket types" style={{ height: 100 }} /> : types.length === 0 ? (
+      {panelError && <div className="db-notice warn" role="alert">
+        {panelError} {!types && <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={reload}>Retry</button>}
+      </div>}
+      {loading ? <div className="db-skeleton" role="status" aria-label="Loading ticket types" style={{ height: 100 }} /> : !types ? null : types.length === 0 ? (
         <Empty icon={Ticket} title="No ticket types yet" text="Add ticket types so attendees can book this event." />
       ) : (
         <TableScroll label="Ticket types">
@@ -707,7 +758,7 @@ function TicketTypesPanel({ event, onChanged }) {
                   <td>{Number(tt.price) === 0 ? 'Free' : `₹${Number(tt.price).toLocaleString('en-IN')}`}</td>
                   <td>{tt.quantity}</td>
                   <td><span className={`db-badge ${tt.is_active === false ? 'gray' : 'green'}`}>{tt.is_active === false ? 'inactive' : 'active'}</span></td>
-                  <td><button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => toggleActive(tt)}>{tt.is_active === false ? 'Activate' : 'Deactivate'}</button></td>
+                  <td><button type="button" className="db-btn db-btn-outline db-btn-sm" disabled={busy} onClick={() => toggleActive(tt)}>{tt.is_active === false ? 'Activate' : 'Deactivate'}</button></td>
                 </tr>
               ))}
             </tbody>
@@ -727,7 +778,7 @@ function TicketTypesPanel({ event, onChanged }) {
           <label className="field-label" htmlFor="tt-qty">Quantity</label>
           <input id="tt-qty" className="input" type="number" min="1" required value={quantity} onChange={(e) => setQuantity(e.target.value)} />
         </div>
-        <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>{busy ? 'Adding…' : 'Add ticket type'}</button>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy || loading || !types}>Add ticket type</button>
       </form>
     </div>
   )
@@ -825,58 +876,20 @@ function EventRegistrationsPanel({ events, title }) {
   )
 }
 
-function AnalyticsPanel({ events, onSelectEvent }) {
-  const [chartData, setChartData] = useState([])
-  const [loading, setLoading] = useState(() => events.length > 0)
-  const [loadError, setLoadError] = useState('')
-  const [revenue, setRevenue] = useState(0)
-  const [totalRegs, setTotalRegs] = useState(0)
-
-  useEffect(() => {
-    let mounted = true
-    const load = async () => {
-      setLoading(true)
-      setLoadError('')
-      try {
-        const results = await Promise.allSettled(events.map((ev) => organizerApi.eventRegistrations(ev.id)))
-        if (!mounted) return
-        let rev = 0
-        let total = 0
-        const data = events.map((ev, i) => {
-          const res = results[i]
-          const rows = res.status === 'fulfilled' ? normalizeList(res.value?.data) : []
-          const confirmed = rows.filter((r) => r.status === 'confirmed')
-          rev += confirmed.reduce((sum, r) => sum + Number(r.total_amount || 0), 0)
-          total += rows.length
-          return { name: ev.title?.slice(0, 24) || 'Event', registrations: rows.length, revenue: confirmed.reduce((s, r) => s + Number(r.total_amount || 0), 0) }
-        })
-        setChartData(data)
-        setRevenue(rev)
-        setTotalRegs(total)
-      } catch {
-        if (mounted) setLoadError('Could not load analytics.')
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    }
-    if (events.length > 0) load()
-    return () => { mounted = false }
-  }, [events])
-
+function AnalyticsPanel({ events, stats, onSelectEvent }) {
   if (events.length === 0) {
     return <Empty icon={BarChart3} title="No analytics yet" text="Create an event to see performance analytics." />
   }
 
+  const chartData = events.map(ev => ({ name: ev.title.slice(0, 24), registrations: ev.registration_count }))
   return (
     <div style={{ display: 'grid', gap: 20 }}>
-      {loadError && <div className="db-notice warn" role="alert">{loadError}</div>}
       <div className="db-stats-grid" style={{ marginBottom: 0 }}>
-        <StatCard icon={Folder} label="Total registrations" value={loading ? '—' : totalRegs} meta="Across your events" />
-        <StatCard icon={Ticket} label="Confirmed revenue" value={loading ? '—' : `₹${revenue.toLocaleString('en-IN')}`} meta="Demo payments confirmed" tone="green" />
+        <StatCard icon={Folder} label="Total registrations" value={stats.registrations} meta="Across your events" />
+        <StatCard icon={Ticket} label="Confirmed revenue" value={stats.revenue} meta="Demo payments confirmed" tone="green" />
         <StatCard icon={Calendar} label="Events" value={events.length} meta="In your account" tone="amber" />
       </div>
-      {loading ? <div className="db-skeleton" style={{ height: 260 }} /> : (
-        <div style={{ width: '100%', height: 300 }}>
+      <div style={{ width: '100%', height: 300 }}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" />
@@ -887,8 +900,7 @@ function AnalyticsPanel({ events, onSelectEvent }) {
               <Bar dataKey="registrations" fill="var(--primary)" name="Registrations" radius={[6, 6, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
-        </div>
-      )}
+      </div>
       <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => onSelectEvent?.()}>Go to My Events</button>
     </div>
   )
@@ -899,7 +911,8 @@ export default function OrganizerDashboard() {
   const [section, setSection] = useDashboardSection(NAV)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [events, setEvents] = useState([])
+  const [eventData, setEventData] = useState(null)
+  const events = eventData ?? []
   const [categories, setCategories] = useState([])
   const [venues, setVenues] = useState([])
   const [editingEvent, setEditingEvent] = useState(null)
@@ -915,13 +928,16 @@ export default function OrganizerDashboard() {
       setLoading(true)
       setError('')
       const [eventsRes, catsRes, venuesRes] = await Promise.allSettled([
-        organizerApi.myEvents({ page_size: 50 }),
+        organizerApi.allEvents(),
         categoriesApi.list(),
         venuesApi.list(),
       ])
       if (!mounted) return
-      if (eventsRes.status === 'fulfilled') setEvents(normalizeList(eventsRes.value?.data))
+      if (eventsRes.status === 'fulfilled') setEventData(eventsRes.value)
       else setError(eventsRes.reason?.response?.data?.detail || 'Could not load organizer events. Please try again.')
+      if (eventsRes.status === 'fulfilled' && (catsRes.status === 'rejected' || venuesRes.status === 'rejected')) {
+        setError('Some event form options could not be loaded.')
+      }
       if (catsRes.status === 'fulfilled') setCategories(normalizeList(catsRes.value?.data))
       if (venuesRes.status === 'fulfilled') setVenues(normalizeList(venuesRes.value?.data))
       setLoading(false)
@@ -952,16 +968,18 @@ export default function OrganizerDashboard() {
     setSection('create')
   }
 
-  const [now] = useState(() => Date.now())
+  const [now] = useState(Date.now)
   const stats = useMemo(() => {
-    const total = events.length
-    const published = events.filter((e) => e.status === 'published').length
-    const upcoming = events.filter((e) => {
-      const t = new Date(e.start_time || e.start_datetime || e.start_date || 0).getTime()
-      return !Number.isNaN(t) && t >= now
-    }).length
-    return { total, published, upcoming }
-  }, [events, now])
+    if (!eventData) return null
+    const published = eventData.filter(e => e.status === 'published')
+    const registrations = eventData.reduce((sum, ev) => sum + ev.registration_count, 0)
+    const revenue = eventData.reduce((sum, ev) => sum + Number(ev.confirmed_revenue), 0)
+    return {
+      total: eventData.length, published: published.length,
+      upcoming: published.filter(e => Date.parse(e.start_datetime) >= now).length,
+      registrations, revenue: `₹${revenue.toLocaleString('en-IN')}`,
+    }
+  }, [eventData, now])
 
   const openSection = (key) => {
     setEditingEvent(null)
@@ -982,10 +1000,10 @@ export default function OrganizerDashboard() {
       {section === 'overview' && (
         <>
           <div className="db-stats-grid">
-            <StatCard icon={Calendar} label="Total events" value={loading ? '—' : stats.total} meta="Events in your account" />
-            <StatCard icon={Folder} label="Published" value={loading ? '—' : stats.published} meta="Live/published events" tone="green" />
-            <StatCard icon={Ticket} label="Upcoming" value={loading ? '—' : stats.upcoming} meta="Events starting soon" tone="amber" />
-            <StatCard icon={BarChart3} label="Revenue" value="—" meta="Connect payments to track revenue" tone="blue" />
+            <StatCard icon={Calendar} label="Total events" value={stats?.total ?? '—'} meta="Events in your account" />
+            <StatCard icon={Folder} label="Published" value={stats?.published ?? '—'} meta="Live/published events" tone="green" />
+            <StatCard icon={Ticket} label="Upcoming" value={stats?.upcoming ?? '—'} meta="Published events starting soon" tone="amber" />
+            <StatCard icon={BarChart3} label="Revenue" value={stats?.revenue ?? '—'} meta="Confirmed demo payments" tone="blue" />
           </div>
 
           <div className="db-panel">
@@ -1045,7 +1063,7 @@ export default function OrganizerDashboard() {
                         <td>
                             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                               <button type="button" className="db-btn db-btn-outline db-btn-sm" onClick={() => startEdit(ev)}>Edit</button>
-                              {ev.status !== 'published' && ev.status !== 'cancelled' && (
+                              {ev.status === 'draft' && (
                                 <button type="button" className="db-btn db-btn-primary db-btn-sm" disabled={actionBusyId === ev.id} onClick={() => runEventAction(ev, 'publish')}>Publish</button>
                               )}
                               {ev.status === 'published' && (
@@ -1070,9 +1088,9 @@ export default function OrganizerDashboard() {
             <div><h2 className="db-panel-title">{editingEvent ? 'Edit event' : 'Create event'}</h2><p className="db-panel-subtitle">{editingEvent ? 'Update your event details.' : 'New events start as drafts — publish when ready.'}</p></div>
           </div>
           <div className="db-panel-body">
-            <EventFormPanel
+            <EventEditor
               key={editingEvent?.id || 'new'}
-              initial={editingEvent}
+              eventId={editingEvent?.id}
               categories={categories}
               venues={venues}
               onSaved={() => { setEditingEvent(null); refresh(); setSection('events') }}
@@ -1105,7 +1123,7 @@ export default function OrganizerDashboard() {
                     {events.map((ev) => <option key={ev.id} value={ev.id}>{ev.title}</option>)}
                   </select>
                 </div>
-                {managedEvent && <TicketTypesPanel key={managedEvent.id} event={managedEvent} onChanged={refresh} />}
+                {managedEvent && <TicketTypesPanel key={managedEvent.id} event={managedEvent} />}
               </div>
             )}
           </div>
@@ -1134,7 +1152,7 @@ export default function OrganizerDashboard() {
         <div className="db-panel">
           <div className="db-panel-header"><div><h2 className="db-panel-title">Analytics</h2><p className="db-panel-subtitle">Registrations and confirmed revenue per event.</p></div></div>
           <div className="db-panel-body">
-            {loading ? <div className="db-skeleton" style={{ height: 200 }} /> : <AnalyticsPanel events={events} onSelectEvent={() => setSection('events')} />}
+            {loading ? <div className="db-skeleton" style={{ height: 200 }} /> : stats && <AnalyticsPanel events={events} stats={stats} onSelectEvent={() => setSection('events')} />}
           </div>
         </div>
       )}

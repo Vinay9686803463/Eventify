@@ -50,6 +50,7 @@ def _enrich_registration(reg, db):
         "updated_at": reg.updated_at,
         "tickets": reg.tickets,
         "event_title": getattr(event, "title", None) if event else None,
+        "event_status": event.status if event else None,
         "event_start_time": getattr(event, "start_datetime", None) if event else None,
         "event_end_time": getattr(event, "end_datetime", None) if event else None,
         "event_location": location,

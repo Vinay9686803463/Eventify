@@ -1,5 +1,33 @@
 # Eventify — Website Audit
 
+## Final verification — 17 December 2026
+
+**Scope:** Steps 1–4, working tree based on `dc9551a` (`main` and `origin/main` at inspection). This section supersedes earlier counts. The previous commits already contained the core portals, transactional mail, signed QR flows, responsive layout, dark theme and accessibility work. The current review found additional data, session and lifecycle defects.
+
+### Reproduced issues and fixes
+
+| Area | Before | Verified behavior |
+| --- | --- | --- |
+| Session | Sign out looked successful but the API returned 401 because storage was cleared before the request interceptor ran. | The request captures the current token synchronously. Logout succeeds and clears both tokens. A late logout response cannot clear the next session. |
+| Public discovery | Explore stopped at the API default of 20 out of 26. Today returned 0 instead of 1. Full-description matches could be lost when filtering shorter cards again. Home used the next six events as featured. | Catalogue reads follow API pages; the 12-card display increment stays local. Explore showed 26/26 and Today 1/1. Cards receive the saved cover; dates use the displayed Indian calendar. Home uses actual feature flags and active categories. |
+| Attendee | Cancelled events could still look upcoming. Used/void tickets inflated the available count. An older upcoming booking could be absent from the recent five. | One summary request returns scoped history and the next four eligible bookings separately. Available ticket counts use confirmed, issued tickets for active published events. Used/void tickets cannot download another QR. |
+| Organizer | The overview displayed `—` even with ₹2,396 confirmed. Analytics fetched 13 registration lists for 13 events. An existing 106-character description opened blank. | The managed event list aggregates counts and confirmed revenue per authorized page. The overview and analytics showed ₹2,396 for 2 registrations, with **0** extra analytics requests. Edit loads full details and leaves untouched timestamps intact. Description and cover survived a save/reopen. |
+| Admin | Attendance showed `0`/`—` for four issued and zero checked in. Inactive categories disappeared. A same-day payment filter returned 0 of 3 records. | Reports use the actual issued and checked-in fields. Confirmed registration count is distinct from ticket quantity. Category reactivation and inclusive Indian date bounds work. Both management portals follow all pages. |
+| Admission and inventory | A partially used booking could be cancelled with HTTP 200, voiding admitted tickets and reopening occupied seats. | After any check-in, cancellation returns 409. Inventory changes lock the event before reading booking state. Concurrent QR/manual admission and QR/cancellation each produce one success and one conflict. A cancelled event cannot issue a fresh QR or accept an admission. |
+| Scanner | Hiding the page immediately after startup could interrupt a pending video `play()` and cause an uncaught browser error. | Tracks stop immediately; pending playback settles before the reader is removed. Permission retry, delayed permission after navigation, switching, explicit stop, page hide and leaving the panel were exercised. |
+
+### Verification environment and limits
+
+- **Database safety:** isolated SQLite and PostgreSQL 18 on private Unix sockets, TCP disabled. Test-only signing values and synthetic users, registrations and tickets. The five existing migrations ran only on newly created, empty local test databases. No Neon connection, account change, database reset, secret rotation, commit, push or deployment in this pass.
+- **Backend:** 135 passed, 0 skipped, 0 failed (81.38 s); one upstream Starlette `TestClient`/`httpx` deprecation warning. Includes five PostgreSQL concurrency tests. Ruff lint and format passed (100 files); `pip check` passed. Alembic `current` = sole `head` = `f1a2b3c4d5e6`; `check` reported no new upgrade operations.
+- **Frontend and dependencies:** ESLint, Oxlint and Vite production build passed (2,943 modules). `pip-audit` against `backend/requirements.txt` and `npm audit --audit-level=low` reported no known vulnerabilities.
+- **Data and requests:** before browser mutations, read-only SQL found 26 published events, 10 active categories, 8 active venues, 6 test users, 2 confirmed bookings and 4 tickets. Admin cards matched; attendance showed 4 issued and 0 checked in. The test attendee had 1 upcoming event, 1 registration, 2 available tickets and 1 favorite. Authenticated overview requests: attendee **1**, organizer **3**, admin **4**, with no repeated endpoint on any of those loads. This measures local behavior, not hosted latency or load capacity.
+- **Email:** offline Gmail/587 STARTTLS configuration passed, and mocked email Playwright passed **32/32** at 1440 and 360 px. No real email sent. The [earlier approved Gmail result](#email-configuration-verification) is retained. The checked local frontend origin is not HTTPS; production email links need the deployed HTTPS origin.
+- **QR:** both [physical camera tests](QR_SCANNER_TESTING.md) remain passed. The old host lab, socket and port 15173 listener were absent. **Device cleanup unconfirmed:** no Android device was attached for `adb reverse --list`. The physical scans and device-side forwarding status are separate findings.
+- **Coverage limits:** the same-origin build ran on loopback in Chrome. Real assistive technology, other browser engines, public HTTPS, deployed CORS and production latency were not verified here. Payments are simulated. Mail is best-effort; rate limits are per process.
+
+## Earlier audit history
+
 Comprehensive functionality, security, UX, accessibility, performance and
 production-readiness audit of the Eventify website. Every feature is
 classified as:
@@ -51,21 +79,19 @@ shutdown deadlines, TLS errors, single-recipient isolation and sanitized failure
 The browser test exposed and verified the fix for a second login redirect
 discarding the intended **My Tickets** destination.
 
-## Inventory (audited counts)
+## Inventory (updated 17 December)
 
-- **Pages:** 13 page components (Home, Explore, EventDetails, Checkout,
+- **Pages:** 16 routed components: Home, Explore, EventDetails, Checkout,
   BookingConfirmation, Login, Register, ForgotPassword, ResetPassword,
-  AttendeeDashboard, Profile, OrganizerDashboard, AdminDashboard)
-- **Frontend routes:** 14 (public, public-only auth, protected role gates)
-- **API endpoints:** 53 OpenAPI paths under `/api/v1` (46 pre-audit + payments, password-reset ×2, reviews ×3 paths, receipt, CSV export), plus
-  health (`/`, `/api/health`, `/api/v1/health`)
+  VerifyEmail, AttendeeDashboard, Profile, OrganizerDashboard, AdminDashboard,
+  Unauthorized and NotFound.
+- **Frontend routes:** 15 explicit paths plus the catch-all in `App.jsx`.
+- **API inventory:** the local OpenAPI document lists 57 `/api/v1` paths, including health, with 72 operations (32 GET, 26 POST, 8 PATCH and 6 DELETE). Inventory is not a claim that every operation was exercised in the browser.
 - **Database models:** 18 tables (users, categories, venues, events,
   ticket_types, registrations, tickets, waitlist_entries, ticket_checkins,
   organizers, event_images, bookings, booking_items, payments, ticket_scans,
   reviews, favorites, notifications) — `bookings`/`payments`/`ticket_scans`/
   `event_images` are planned-schema tables not used by live flows
-- **Interactive features checked:** ~120 (every button, form, filter, stepper,
-  tab, download, and navigation element listed in §22 of the audit request)
 
 ## Feature matrix
 
@@ -78,8 +104,8 @@ discarding the intended **My Tickets** destination.
 | Stats strip (published events, categories, cities, live now) | Implemented and tested | Derived from live `/events` + `/categories` responses |
 | Happening Now (true live = start ≤ now ≤ end) | Implemented and tested | `isEventLive` over real timestamps |
 | Featured / Upcoming sections, category cards w/ real counts | Implemented and tested | Browser smoke + API |
-| Explore: keyword/city/category/date/free-paid/**price range**/sort/reset/URL params/back-forward | Implemented and tested — **price range + Load More pagination added this audit** (were missing) | API tests + manual logic review; all 26 events reachable (page_size=100 fetch, Load More 12/page) |
-| Favorites (heart) on cards | Implemented and tested — **account-synced this audit** (was local-only) | `favoritesApi` + optimistic rollback; backend tests |
+| Explore: keyword/city/category/date/free-paid/**price range**/sort/reset/URL params/back-forward | Implemented and tested | Server search and ordering, Indian calendar filters and Load More (12 cards at a time); Playwright forced 10-record API pages and checked the full catalogue. |
+| Favorites (heart) on cards | Implemented and tested — **account-synced this audit** (was local-only) | `favoritesApi` updates state after success; per-event request guard and backend idempotency tests |
 | Event details: dates (IST, multi-day), venue, organizer, seats, share (Web Share + clipboard fallback) | Implemented and tested | Fixed `start_datetime` mapping in an earlier turn; browser smoke `/event/20` |
 | **ICS calendar download** | **Missing and implemented** (this audit) | Client-generated .ics from real timestamps/venue |
 | **Reviews & ratings** | **Missing and implemented** (this audit) | Backend service/routes + details-page UI; tests: eligibility, duplicate 409, edit/delete own, summary average. No fabricated reviews |
@@ -105,8 +131,8 @@ discarding the intended **My Tickets** destination.
 | Server pricing, inventory lock, duplicate-submission prevention | Implemented and tested | Row lock + atomic decrement; concurrency test file present |
 | Pending-reservation expiry (15 min) releasing seats + waitlist promotion | Implemented and tested — **regression test added this audit** | `expire_stale_pending_registrations` swept on availability/register/list paths |
 | Booking confirmation page + **receipt download** | Implemented — **receipt added this audit** (`GET /registrations/{id}/receipt`, clearly labeled simulated, no stored credentials) | Tests: owner 200, stranger 403 |
-| Cancellation → seats released, tickets **voided** | Implemented and tested | Service + tests |
-| QR tickets: unique numbers, HMAC-signed tokens, owner-only download | Implemented and tested | QR/check-in test suite |
+| Cancellation → seats released, tickets **voided** | Implemented and tested | Blocked after any admission; tested with a partially used booking and a PostgreSQL race |
+| QR tickets: unique numbers, HMAC-signed tokens, owner/admin download | Implemented and tested | QR/check-in test suite |
 
 ### Attendee portal
 Overview stats, My Registrations, My Bookings (+cancel, +receipt), My Tickets
@@ -191,12 +217,12 @@ fixes beyond the items above.
   initial bundle no longer includes portal/analytics code.
 - Event images: lazy-loaded (`loading="lazy"`), local optimized assets with
   aspect-ratio containers; no external image hosts remain in `src`.
-- Explore fetches `page_size=100` once and filters/slices client-side —
-  appropriate at current scale (26 events); server pagination already
-  exists on the API if the catalogue grows.
+- Explore, Home and management selectors follow API pagination (100 per request).
+  A large catalogue will still need a different strategy for client-side
+  totals, filtering and page rendering.
 - No caching added anywhere near inventory/pricing (correctness first).
 
-### Dashboard performance (measured against Neon-backed backend)
+### Historical dashboard performance (earlier Neon-backed measurements)
 
 **Root cause of slow dashboard loading:** The attendee dashboard issued 5
 separate API calls in parallel (`registrations/me`, `tickets/me`,
@@ -270,8 +296,8 @@ account menus, Escape/focus-return handling for mobile navigation/drawers,
 keyboard-scrollable overflowing tables, route focus/scroll management, and
 fixed booking-confirmation/admin-analytics data display issues found during
 UI review. Automated axe-core (Playwright + `@axe-core/playwright`) reported
-**0 violations** across the Step 4 43-view matrix (258 scans, 360/768/1440,
-light+dark) plus 18 interaction-state scans and the existing 6-width
+**0 violations** across the earlier Step 4 43-view matrix (258 scans, 360/768/1440,
+light+dark) plus 28 interaction-state scans and the existing 6-width
 authenticated responsive axe suite. Full assistive-technology/manual visual QA
 (screen reader, touch devices, real browser matrix) remains manual.
 
@@ -284,7 +310,7 @@ overflow/console page errors, plus layout-only checks at 320/901/1025/1201
 (light+dark), and authenticated portal checks at 360/390/768/1024/1440/1920.
 Pixel-perfect verification on real devices/browsers remains manual.
 
-## Test results (this audit)
+## Historical test results (before Steps 2–4)
 
 - Backend: `pip check` ✅ · `alembic current` = `f1a2b3c4d5e6 (head)` ✅ ·
   `alembic check` ✅ · `ruff check .` ✅ · `ruff format --check .` ✅ ·
@@ -347,8 +373,7 @@ at the old 15s Axios timeout, 500s, zeroed statistics):
 3. Result (measured against live Neon): endpoints went from **500 after
    3.6–12.5s** (and browser cancellations at 15s) to **200 in 0.8–1.7s warm**
    (cold categories ≈4.5s reflects Neon serverless compute wake-up;
-   subsequent pooled queries ≈0.8–1.1s). Axios timeout was **not** raised
-   to hide this (20s budget already present in the combined codebase).
+   subsequent pooled queries ≈0.8–1.1s). The current Axios timeout is 15 seconds.
 4. **Dashboard request fan-out / N+1**: per-registration event-detail calls
    replaced by the consolidated `GET /attendee/dashboard` summary
    (aggregate counts + eager-loaded recents, no N+1); favorites and full
@@ -417,7 +442,7 @@ Redis (documented).
   views. The test now fails if the scanner cannot be opened. Ruff, ESLint,
   Oxlint and the isolated production build passed.
 
-## Step 4 — Final UI and accessibility testing (2026-12-17): PASS
+## Step 4 — Earlier UI and accessibility testing (2026-12-17): PASS
 
 Scope: Customer/public, attendee, organizer, and admin pages on an isolated local production build (disposable PostgreSQL, no Neon changes). Physical QR and real SMTP tests were not repeated.
 
@@ -443,6 +468,6 @@ Fixes made during Step 4 (no intentional design overhaul):
 - Admin analytics: demo payment revenue summary loads on Analytics (not only Payments) and chart axes/tooltip use theme-aware colors.
 - Organizer scanner: QR image upload retries dense ticket PNG decode with a resampled canvas; camera/manual verification unchanged.
 
-Evidence/artifacts are local temp files under `/tmp/opencode/eventify-ui-W2Ms7zLK/` (screenshots, fixtures, reports). No credentials/tokens are documented.
+The earlier temporary browser artifacts are no longer available. This report records counts without storing credentials or signed fixtures.
 
 Full details: `docs/UI_ACCESSIBILITY_AUDIT.md`.

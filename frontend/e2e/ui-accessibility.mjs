@@ -26,7 +26,21 @@ async function open(role, width, colorScheme) {
   })
   const page = await context.newPage()
   page.setDefaultTimeout(9000)
+  page.setDefaultNavigationTimeout(30000)
   page.on('pageerror', error => failures.push(`${role} ${width} ${error.name}: ${error.message}`))
+  page.on('console', message => {
+    if (message.type() !== 'error' || message.text().startsWith('Failed to load resource:')) return
+    failures.push(`${role} ${width} ${colorScheme}: console error on ${new URL(page.url()).pathname}`)
+  })
+  page.on('requestfailed', request => {
+    const reason = request.failure()?.errorText
+    if (reason !== 'net::ERR_ABORTED') failures.push(`${role} ${width}: ${reason} ${new URL(request.url()).pathname}`)
+  })
+  page.on('response', response => {
+    if (response.status() < 400) return
+    if (process.argv.includes('--interactions') && response.status() === 503) return // injected outages
+    failures.push(`${role} ${width}: HTTP ${response.status()} ${new URL(response.url()).pathname}`)
+  })
   return page
 }
 
@@ -148,6 +162,35 @@ async function interactions(theme) {
   await state(guest, 'public mobile menu')
   await key(guest, 'Escape')
   await focused(guest, '.mobile-toggle')
+
+  // Exercise multiple real API pages even on a small seeded catalogue.
+  const catalogue = await guest.request.get('/api/v1/events?status=published&page_size=100')
+  const { items, total } = await catalogue.json()
+  assert.ok(total > 12 && total === items.length, 'Use a seeded, isolated catalogue of 13–100 events')
+  await guest.route('**/api/v1/events?*', route => {
+    const url = new URL(route.request().url())
+    url.searchParams.set('page_size', '10')
+    return route.continue({ url: url.href })
+  })
+  await guest.goto('/')
+  await settle(guest)
+  assert.equal(await guest.locator('.stats-strip .stat-value').first().innerText(), String(total))
+  const featured = items.filter(e => e.is_featured && Date.parse(e.start_datetime) > Date.now()).slice(0, 6)
+  assert.deepEqual(await guest.locator('#featured .event-card-title').allTextContents(), featured.map(e => e.title))
+  await guest.goto('/explore')
+  await settle(guest)
+  const more = guest.getByRole('button', { name: /Load more events/ })
+  for (let count = 12; count < total; count += 12) await more.click()
+  assert.equal(await guest.locator('article.event-card').count(), total)
+  assert.equal(await more.count(), 0)
+  const day = date => new Date(date).toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' })
+  const today = items.filter(e => day(e.start_datetime) === day(Date.now()))
+  await guest.getByLabel('Date', { exact: true }).selectOption('today')
+  await guest.getByRole('button', { name: 'Apply filters' }).click()
+  await guest.waitForURL('**/explore?date=today')
+  await settle(guest)
+  assert.deepEqual(await guest.locator('.event-card-title').allTextContents(), today.slice(0, 12).map(e => e.title))
+  await guest.unroute('**/api/v1/events?*')
   await guest.goto('/explore?q=nonexistent-ui-fixture-87634')
   await guest.getByText('No events match your filters').waitFor()
   await state(guest, 'empty results')

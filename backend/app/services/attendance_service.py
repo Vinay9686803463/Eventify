@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.models.attendance import TicketCheckIn
-from app.models.event import Event
+from app.models.event import Event, EventStatus
 from app.models.registration import Registration, RegistrationStatus
 from app.models.ticket import Ticket, TicketStatus
 from app.models.user import User, UserRole
@@ -30,8 +30,15 @@ def _ensure_aware(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
-def _event_or_404(db: Session, event_id: int) -> Event:
-    event = db.get(Event, event_id)
+def _event_or_404(db: Session, event_id: int, *, admitting: bool = False) -> Event:
+    # Concurrent admissions share an event lock, while a cancellation waits
+    # for them to commit. Individual tickets are still locked exclusively.
+    event = db.get(
+        Event,
+        event_id,
+        with_for_update={"read": True} if admitting else None,
+        populate_existing=admitting,
+    )
     if event is None:
         raise AppError("Event not found", status_code=404, code="not_found")
     event.start_time = _ensure_aware(event.start_time)
@@ -47,9 +54,15 @@ def _assert_can_manage_event(event: Event, actor: User) -> None:
     raise AppError("Insufficient permissions", status_code=403, code="forbidden")
 
 
-def _ensure_checkin_open(event: Event, now: datetime) -> None:
-    if event.status == "cancelled":
+def _ensure_event_active(event: Event) -> None:
+    if event.status == EventStatus.CANCELLED.value:
         raise AppError("Event is cancelled", status_code=409, code="conflict")
+    if event.status != EventStatus.PUBLISHED.value or not event.is_active:
+        raise AppError("Event is not active", status_code=409, code="conflict")
+
+
+def _ensure_checkin_open(event: Event, now: datetime) -> None:
+    _ensure_event_active(event)
     start = _ensure_aware(event.start_time)
     end = _ensure_aware(event.end_time)
     if start is None or end is None:
@@ -98,6 +111,7 @@ def get_ticket_qr(db: Session, *, ticket_id: int, actor: User) -> dict:
     reg = ticket.registration
     if not (actor.role == UserRole.ADMIN.value or reg.user_id == actor.id):
         raise AppError("Insufficient permissions", status_code=403, code="forbidden")
+    _ensure_event_active(reg.event)
     if reg.status != RegistrationStatus.CONFIRMED.value:
         raise AppError(
             "Ticket is not available for an unconfirmed registration",
@@ -145,8 +159,7 @@ def verify_ticket_qr(db: Session, *, event_id: int, token: str, actor: User) -> 
         raise AppError(
             "QR code does not match ticket record", status_code=409, code="conflict"
         )
-    if event.status == "cancelled":
-        raise AppError("Event is cancelled", status_code=409, code="conflict")
+    _ensure_event_active(event)
     if reg.status != RegistrationStatus.CONFIRMED.value:
         raise AppError(
             "Registration is not confirmed", status_code=409, code="conflict"
@@ -174,7 +187,7 @@ def verify_ticket_qr(db: Session, *, event_id: int, token: str, actor: User) -> 
 def check_in_ticket(
     db: Session, *, event_id: int, token: str, actor: User, method: str = "qr"
 ) -> dict:
-    event = _event_or_404(db, event_id)
+    event = _event_or_404(db, event_id, admitting=True)
     _assert_can_manage_event(event, actor)
     try:
         payload = decode_qr_token(token)
@@ -245,7 +258,7 @@ def check_in_ticket(
 
 
 def manual_check_in(db: Session, *, event_id: int, ticket_id: int, actor: User) -> dict:
-    event = _event_or_404(db, event_id)
+    event = _event_or_404(db, event_id, admitting=True)
     _assert_can_manage_event(event, actor)
     now = _utcnow()
     _ensure_checkin_open(event, now)
@@ -332,7 +345,7 @@ def attendance_summary(db: Session, *, event_id: int, actor: User) -> dict:
 
     total_confirmed = int(
         db.scalar(
-            select(func.coalesce(func.sum(Registration.quantity), 0)).where(
+            select(func.count(Registration.id)).where(
                 Registration.event_id == event_id,
                 Registration.status == RegistrationStatus.CONFIRMED.value,
             )

@@ -269,6 +269,7 @@ class EventSummary(BaseModel):
     title: str
     slug: str
     short_description: str | None
+    banner_url: str | None
     event_type: EventType
     status: EventStatus
     start_datetime: datetime
@@ -285,10 +286,16 @@ class EventSummary(BaseModel):
     created_at: datetime
 
 
+class ManagedEventSummary(EventSummary):
+    """Organizer and admin metrics; excluded from public event responses."""
+
+    registration_count: int = 0
+    confirmed_revenue: Decimal = Decimal("0.00")
+
+
 class EventDetail(EventSummary):
     description: str | None
     online_meeting_url: str | None
-    banner_url: str | None
     registration_start: datetime | None
     registration_end: datetime | None
     updated_at: datetime
