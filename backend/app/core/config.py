@@ -199,12 +199,34 @@ class Settings(BaseSettings):
                 raise ValueError("TRUSTED_PROXIES cannot trust the entire internet")
         return value
 
+    @staticmethod
+    def _parse_cors_origins(value: str) -> list[str]:
+        raw = value.strip()
+        if not raw:
+            return []
+        if raw.startswith("["):
+            try:
+                import json
+
+                parsed = json.loads(raw)
+            except Exception as exc:
+                raise ValueError(
+                    "CORS_ORIGINS must be a URL or comma-separated URLs"
+                ) from exc
+            if not isinstance(parsed, list) or not all(
+                isinstance(v, str) for v in parsed
+            ):
+                raise ValueError(
+                    "CORS_ORIGINS JSON value must be a list of origin URLs"
+                )
+            return [v for v in parsed if v.strip()]
+        return [v for v in raw.split(",") if v.strip()]
+
     @field_validator("cors_origins_raw")
     @classmethod
     def validate_cors(cls, value: str, info) -> str:
-        for item in value.split(","):
-            if item.strip():
-                cls.validate_frontend_url(item, info)
+        for item in cls._parse_cors_origins(value):
+            cls.validate_frontend_url(item, info)
         return value
 
     @field_validator("frontend_url", "frontend_base_url")
@@ -390,7 +412,7 @@ class Settings(BaseSettings):
         if primary in {"http://localhost:5173", "http://127.0.0.1:5173"}:
             origins.update({"http://localhost:5173", "http://127.0.0.1:5173"})
 
-        for origin in self.cors_origins_raw.split(","):
+        for origin in self._parse_cors_origins(self.cors_origins_raw):
             origin = origin.strip().rstrip("/")
             if origin:
                 origins.add(origin)

@@ -77,6 +77,28 @@ def test_cors_origins_no_loopback_alias_for_production_origin():
     assert settings.cors_origins == ["https://eventify.example.com"]
 
 
+def test_cors_origins_accepts_json_array():
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite+pysqlite:///:memory:",
+        EVENTIFY_JWT_SECRET="x" * 40,
+        FRONTEND_URL="https://eventify-frontend.vercel.app",
+        FRONTEND_BASE_URL="https://eventify-frontend.vercel.app",
+        CORS_ORIGINS='["https://eventify-frontend.vercel.app"]',
+    )
+    assert settings.cors_origins == ["https://eventify-frontend.vercel.app"]
+
+
+def test_cors_origins_rejects_invalid_json_array():
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            DATABASE_URL="sqlite+pysqlite:///:memory:",
+            EVENTIFY_JWT_SECRET="x" * 40,
+            CORS_ORIGINS='["*"]',
+        )
+
+
 @pytest.mark.parametrize(
     "origin",
     [
