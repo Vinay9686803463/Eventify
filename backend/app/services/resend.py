@@ -72,6 +72,10 @@ def send(message: EmailMessage) -> None:
         "Authorization": f"Bearer {settings.resend_api_key}",
         "Content-Type": "application/json",
     }
+    # Best-effort idempotency to reduce duplicate sends on retries/timeouts.
+    msg_id = (message.get("Message-ID") or "").strip().strip("<>")
+    if msg_id:
+        headers["Idempotency-Key"] = msg_id[:256]
     response = httpx.post(
         RESEND_ENDPOINT,
         headers=headers,

@@ -231,8 +231,8 @@ def _client_ip(request: Request) -> str:
                     values.append(hop)
         if values:
             # Trust N rightmost hops added by platform proxies; client is the one
-            # just before those trusted hops.
-            index = max(0, len(values) - hops)
+            # immediately before those trusted hops.
+            index = max(0, len(values) - hops - 1)
             try:
                 return str(_address(values[index]))
             except ValueError:
