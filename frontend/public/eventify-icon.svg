@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x2="100%" y2="100%">
+      <stop stop-color="#35065b"></stop>
+      <stop offset="1" stop-color="#18032e"></stop>
+    </linearGradient>
+    <linearGradient id="ticket" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop stop-color="#5300ff"></stop>
+      <stop offset=".5" stop-color="#a000ff"></stop>
+      <stop offset="1" stop-color="#ff00cc"></stop>
+    </linearGradient>
+    <linearGradient id="shine" x2="0%" y2="100%">
+      <stop stop-color="#fff" stop-opacity=".55"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"></stop>
+    </linearGradient>
+  </defs>
+
+  <rect width="64" height="64" rx="13" fill="url(#bg)"></rect>
+
+  <g transform="rotate(-15 32 32)">
+    <path d="M10 15 H54 Q58 15 58 19 V26
+             C49 27 49 37 58 38
+             V45 Q58 49 54 49 H10
+             Q6 49 6 45 V38
+             C15 37 15 27 6 26
+             V19 Q6 15 10 15 Z" fill="url(#ticket)"></path>
+    <path d="M10 15 H54 Q58 15 58 19
+             Q30 19 8 24 L6 19 Q6 15 10 15 Z" fill="url(#shine)"></path>
+  </g>
+
+  <path d="M32 21
+           C34 28 36 30 43 32
+           C36 34 34 36 32 43
+           C30 36 28 34 21 32
+           C28 30 30 28 32 21 Z" fill="#f5d9ff"></path>
+</svg>
