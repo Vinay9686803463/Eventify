@@ -81,7 +81,7 @@ try {
     const page = await open('attendee')
     const record = track(page)
     await time('UI home (fresh)', async () => {
-      await page.goto('/')
+      await page.goto('/home')
       await page.locator('#featured .event-card-title').first().waitFor()
     })
     record('home')

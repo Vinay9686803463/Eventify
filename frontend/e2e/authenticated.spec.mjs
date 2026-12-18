@@ -52,8 +52,11 @@ const page = await actx.newPage(); watch(page, 'attendee');
 const EMAIL = 'browser.attendee@example.com';
 const PASS = 'StrongPass123!';
 
-// Registration via UI
-await page.goto(`${BASE}/register`);
+// Registration via the guest landing page
+await page.goto(`${BASE}/`);
+await page.waitForURL(`${BASE}/login`);
+await page.getByRole('link', { name: 'Create one' }).click();
+await page.waitForURL(`${BASE}/register`);
 await page.getByLabel(/Full name/i).fill('Browser Attendee');
 await page.getByLabel(/Email address/i).fill(EMAIL);
 await page.getByLabel(/^Password$/i).fill(PASS);
@@ -73,7 +76,7 @@ if (!signedIn) {
     if (signedIn) break;
   }
 }
-check('register auto-login shows user menu', signedIn);
+check('register auto-login reaches attendee dashboard', signedIn && page.url() === `${BASE}/attendee`);
 
 // Logout + wrong login + correct login
 await page.getByRole('button', { name: /Browser Attendee|browser\.attendee/i }).first().click();
@@ -81,9 +84,9 @@ const logoutResponse = page.waitForResponse(r => r.url().endsWith('/auth/logout'
 await page.getByRole('menuitem', { name: /sign out|log out/i }).click();
 check('server accepted logout and browser discarded tokens', (await logoutResponse).ok()
   && await page.evaluate(() => !localStorage.getItem('token') && !localStorage.getItem('refresh_token')));
-await page.waitForTimeout(1200);
-check('logout shows Sign In', await page.getByRole('link', { name: /sign in/i }).first().isVisible());
-await page.getByRole('link', { name: /sign in/i }).first().click();
+await page.waitForURL(`${BASE}/login`);
+await page.locator('#login-email').waitFor();
+check('logout shows Sign In', await page.getByRole('button', { name: 'Sign In' }).isVisible());
 await page.getByLabel(/Email address/i).fill(EMAIL);
 await page.getByLabel(/^Password$/i).fill('WrongPass123!');
 await page.getByRole('button', { name: /sign in/i }).click();
@@ -499,7 +502,7 @@ for (const w of widths) {
   watch(p, `public-${w}`);
   const overflow = {};
   const EVENT_PATH = `/event/${fixture.eventId || 20}`;
-  for (const [name, url] of [['home', '/'], ['explore', '/explore'], ['event', EVENT_PATH], ['login', '/login']]) {
+  for (const [name, url] of [['home', '/home'], ['explore', '/explore'], ['event', EVENT_PATH], ['login', '/login']]) {
     await p.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
     await p.waitForTimeout(1500);
     overflow[name] = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
@@ -525,9 +528,10 @@ async function dashCheck(w, email, passwords, url, label) {
     await p.waitForURL((u) => !u.href.includes('/login'), { timeout: 8000 }).catch(() => {});
     if (!p.url().includes('/login')) break;
   }
-  await p.goto(`${BASE}${url}`, { waitUntil: 'domcontentloaded' });
+  await p.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
+  await p.waitForURL(`${BASE}${url}`);
   await p.waitForTimeout(2500);
-  const authed = !p.url().includes('/login');
+  const authed = p.url() === `${BASE}${url}`;
   const overflow = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1).catch(() => null);
   const text = ((await p.textContent('body').catch(() => '')) || '').replace(/\s+/g, ' ');
   check(`${label} ${w}px authenticated, no overflow`, authed && !overflow && text.length > 200, `authed=${authed} overflow=${overflow}`);

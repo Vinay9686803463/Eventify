@@ -1,16 +1,12 @@
 import { Link } from 'react-router-dom'
 import { CalendarDays, Mail, MapPin, Globe } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
-
-function dashboardPathForRole(role) {
-  if (role === 'admin') return '/admin'
-  if (role === 'organizer') return '/organizer'
-  return '/attendee'
-}
+import { getDashboardPath } from '../../utils/navigation'
+import AuthLink from '../AuthLink'
 
 const footerLinks = {
   platform: [
-    { label: 'Home', to: '/' },
+    { label: 'Home', to: '/home' },
     { label: 'Explore Events', to: '/explore' },
     { label: 'Categories', to: '/explore?view=categories' },
   ],
@@ -35,7 +31,8 @@ const socials = [
 
 export default function Footer() {
   const { user } = useAuth()
-  const dashboardPath = dashboardPathForRole(user?.role)
+  const dashboardPath = getDashboardPath(user?.role)
+  const AccountLink = user ? Link : AuthLink
   const accountLinks = user
     ? [
         { label: 'My Dashboard', to: dashboardPath },
@@ -52,7 +49,7 @@ export default function Footer() {
       <div className="container">
         <div className="footer-grid">
           <div className="footer-brand">
-            <Link to="/" className="brand" aria-label="Eventify home">
+            <Link to="/home" className="brand" aria-label="Eventify home">
               <div className="brand-mark">
                 <CalendarDays size={20} />
               </div>
@@ -74,7 +71,7 @@ export default function Footer() {
             <h2>Platform</h2>
             <ul>
               {footerLinks.platform.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
-              {accountLinks.map((l) => <li key={l.label}><Link to={l.to}>{l.label}</Link></li>)}
+              {accountLinks.map((l) => <li key={l.label}><AccountLink to={l.to}>{l.label}</AccountLink></li>)}
             </ul>
           </div>
 
@@ -112,8 +109,8 @@ export default function Footer() {
               </>
             ) : (
               <>
-                <Link to="/login">Sign in</Link>
-                <Link to="/register">Create account</Link>
+                <AuthLink to="/login">Sign in</AuthLink>
+                <AuthLink to="/register">Create account</AuthLink>
               </>
             )}
           </div>

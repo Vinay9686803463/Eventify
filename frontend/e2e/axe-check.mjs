@@ -28,7 +28,7 @@ async function scan(page, name, url) {
 
 // Public pages
 for (const [name, url] of [
-  ['home', '/'],
+  ['home', '/home'],
   ['explore', '/explore'],
   ['event', `/event/${process.env.E2E_EVENT_ID || 20}`],
   ['login', '/login'],

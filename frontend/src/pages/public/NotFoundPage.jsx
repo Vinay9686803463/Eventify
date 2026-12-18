@@ -39,7 +39,7 @@ export default function NotFoundPage() {
           <Link className="btn btn-primary" to="/explore">
             <Search size={16} /> Browse events
           </Link>
-          <Link className="btn btn-outline" to="/">
+          <Link className="btn btn-outline" to="/home">
             Back to home
           </Link>
         </div>

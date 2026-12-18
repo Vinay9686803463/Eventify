@@ -97,7 +97,7 @@ async function matrix(width, theme, axe) {
   }
   if (!affected) {
     const guest = await open('guest', width, theme)
-    for (const path of ['/', '/explore', '/explore?view=categories', '/login', '/register', '/forgot-password', '/reset-password', '/verify-email', '/unauthorized', '/not-found']) {
+    for (const path of ['/home', '/explore', '/explore?view=categories', '/login', '/register', '/forgot-password', '/reset-password', '/verify-email', '/unauthorized', '/not-found']) {
       await guest.goto(path, { waitUntil: 'domcontentloaded' })
       await check(guest, path)
     }
@@ -163,7 +163,8 @@ async function interactions(theme) {
     }), `Visible focus on ${selector}`)
   }
   const unavailable = route => route.fulfill({ status: 503, json: { detail: 'Temporarily unavailable' } })
-  await guest.goto('/login')
+  await guest.goto('/')
+  await guest.waitForURL('/login')
   await guest.locator('#login-email').waitFor()
   await key(guest, 'Tab')
   await focused(guest, '.skip-link')
@@ -195,7 +196,7 @@ async function interactions(theme) {
     url.searchParams.set('page_size', '10')
     return route.continue({ url: url.href })
   })
-  await guest.goto('/')
+  await guest.goto('/home')
   await settle(guest)
   assert.equal(await guest.locator('.stats-strip .stat-value').first().innerText(), String(total))
   const featured = items.filter(e => e.is_featured && Date.parse(e.start_datetime) > Date.now()).slice(0, 6)

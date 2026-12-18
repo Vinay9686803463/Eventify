@@ -2,20 +2,16 @@ import { useState, useRef, useEffect } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Menu, X, CalendarDays, ChevronDown, User, LogOut, LayoutDashboard, Plus, Ticket, TicketCheck } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { getDashboardPath } from '../../utils/navigation'
+import AuthLink from '../AuthLink'
 import useAccountMenu from './useAccountMenu'
 
 const navItems = [
-  { to: '/', label: 'Home', end: true },
+  { to: '/home', label: 'Home' },
   { to: '/explore', label: 'Explore Events' },
   { to: '/explore?view=categories', label: 'Categories' },
-  { to: '/#about', label: 'About', hash: true },
+  { to: '/home#about', label: 'About' },
 ]
-
-function getDashboardPath(role) {
-  if (role === 'admin') return '/admin'
-  if (role === 'organizer') return '/organizer'
-  return '/attendee'
-}
 
 export default function Navbar() {
   const { user, logout } = useAuth()
@@ -23,9 +19,9 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const account = useAccountMenu()
   const toggle = useRef(null)
-  const { pathname, search } = useLocation()
+  const { pathname, search, hash } = useLocation()
   const current = pathname === '/explore' && new URLSearchParams(search).get('view') === 'categories'
-    ? '/explore?view=categories' : pathname
+    ? '/explore?view=categories' : pathname === '/home' && hash === '#about' ? '/home#about' : pathname
 
   useEffect(() => {
     if (!mobileOpen) return
@@ -40,18 +36,7 @@ export default function Navbar() {
     logout()
     account.close()
     closeMobile()
-    navigate('/')
-  }
-
-  const handleAboutClick = (e) => {
-    e.preventDefault()
-    closeMobile()
-    if (window.location.pathname !== '/') {
-      navigate('/')
-      setTimeout(() => document.getElementById('about')?.scrollIntoView({ behavior: 'smooth' }), 100)
-    } else {
-      document.getElementById('about')?.scrollIntoView({ behavior: 'smooth' })
-    }
+    navigate('/login', { replace: true })
   }
 
   const dashboardPath = getDashboardPath(user?.role)
@@ -66,7 +51,7 @@ export default function Navbar() {
       }
     }} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) closeMobile() }}>
       <div className="container navbar-inner">
-        <Link to="/" className="brand" onClick={closeMobile} aria-label="Eventify home">
+        <Link to="/home" className="brand" onClick={closeMobile} aria-label="Eventify home">
           <div className="brand-mark">
             <CalendarDays size={20} />
           </div>
@@ -74,9 +59,7 @@ export default function Navbar() {
         </Link>
 
         <nav className="nav-links" aria-label="Primary navigation">
-          {navItems.map((item) => item.hash ? (
-            <a key={item.label} href="/#about" className="nav-link" onClick={handleAboutClick}>{item.label}</a>
-          ) : (
+          {navItems.map((item) => (
             <Link
               key={item.to}
               to={item.to}
@@ -128,8 +111,8 @@ export default function Navbar() {
             </div>
           ) : (
             <>
-              <Link to="/login" className="nav-auth-link">Sign In</Link>
-              <Link to="/register" className="btn btn-primary btn-sm">Register</Link>
+              <AuthLink to="/login" className="nav-auth-link">Sign In</AuthLink>
+              <AuthLink to="/register" className="btn btn-primary btn-sm">Register</AuthLink>
             </>
           )}
           <button
@@ -148,9 +131,7 @@ export default function Navbar() {
 
       <nav id="mobile-menu" aria-label="Primary navigation" className={`mobile-menu ${mobileOpen ? 'open' : ''}`}>
         <div className="container">
-          {navItems.map((item) => item.hash ? (
-            <a key={item.label} href="/#about" className="nav-link" onClick={handleAboutClick}>{item.label}</a>
-          ) : (
+          {navItems.map((item) => (
             <Link
               key={item.to}
               to={item.to}
@@ -170,9 +151,9 @@ export default function Navbar() {
               </>
             ) : (
               <>
-                <Link to="/login" className="btn btn-outline btn-block" onClick={closeMobile}>Sign In</Link>
-                <Link to="/register" className="btn btn-primary btn-block" onClick={closeMobile}>Register</Link>
-                <Link to={user ? dashboardPath : '/login'} className="btn btn-ghost btn-block" onClick={closeMobile}>Create Event</Link>
+                <AuthLink to="/login" className="btn btn-outline btn-block" onClick={closeMobile}>Sign In</AuthLink>
+                <AuthLink to="/register" className="btn btn-primary btn-block" onClick={closeMobile}>Register</AuthLink>
+                <Link to="/organizer?section=create" className="btn btn-ghost btn-block" onClick={closeMobile}>Create Event</Link>
               </>
             )}
           </div>

@@ -28,7 +28,7 @@ export default class ErrorBoundary extends Component {
             </pre>
             <div className="flex gap-3 justify-center">
               <button className="btn btn-primary" onClick={() => window.location.reload()}>Reload</button>
-              <a className="btn btn-secondary" href="/">Go home</a>
+              <a className="btn btn-secondary" href="/home">Go home</a>
             </div>
           </div>
         </div>

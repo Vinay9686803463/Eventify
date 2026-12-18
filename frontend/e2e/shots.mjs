@@ -6,7 +6,7 @@ try { browser = await chromium.launch(); } catch {
   browser = await chromium.launch({ executablePath: exe });
 }
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-await page.goto('http://localhost:5174/', { waitUntil: 'domcontentloaded' });
+await page.goto('http://localhost:5174/home', { waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(3000);
 await page.screenshot({ path: '../docs/screenshots/home-desktop.png' });
 await page.goto('http://localhost:5174/event/20', { waitUntil: 'domcontentloaded' });

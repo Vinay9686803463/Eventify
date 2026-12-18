@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react'
 import { authApi } from '../api/client'
 
 const AuthContext = createContext(null)
@@ -31,7 +31,7 @@ function decodeToken(token) {
 function readInitialAuth() {
   try {
     const stored = localStorage.getItem('token')
-    if (!stored) return { token: null, user: null }
+    if (!stored) return { token: null, user: null, storedRefresh: localStorage.getItem('refresh_token') }
     const decoded = decodeToken(stored)
     if (!decoded) {
       localStorage.removeItem('token'); localStorage.removeItem('refresh_token')
@@ -44,54 +44,37 @@ function readInitialAuth() {
 }
 
 export const AuthProvider = ({ children }) => {
-  const initial = readInitialAuth()
+  // Guests and sessions hydrated from the access token are ready on the first render.
+  const [initial] = useState(readInitialAuth)
   const [user, setUser] = useState(initial.user)
   const [token, setToken] = useState(initial.token)
-  const [isLoading, setIsLoading] = useState(true)
+  const [isLoading, setIsLoading] = useState(Boolean(initial.storedRefresh))
+  const restoreRequest = useRef(null)
 
   useEffect(() => {
+    const { storedRefresh } = initial
+    if (!storedRefresh) return
     let cancelled = false
 
-    const finish = () => {
-      if (!cancelled) setIsLoading(false)
-    }
-
-    // Case 1: a valid access token is already stored. The JWT already carries
-    // id, email, full_name and role, so hydrate from it directly instead of
-    // issuing a redundant /auth/me request on every mount.
-    if (initial.token) {
-      // State was already seeded from the stored JWT above.
-      finish()
-      return
-    }
-
-    // Case 2: no access token but a refresh token survives. Exchange it once
-    // (single-flight in the Axios layer) to restore the session.
-    const storedRefresh = (() => {
-      try { return localStorage.getItem('refresh_token') } catch { return null }
-    })()
-    if (storedRefresh) {
-      authApi.refresh({ refresh_token: storedRefresh })
-        .then((res) => {
-          const data = res?.data || {}
-          if (!data.access_token || cancelled || localStorage.getItem('refresh_token') !== storedRefresh) return
-          try {
-            localStorage.setItem('token', data.access_token)
-            if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
-          } catch { /* ignore */ }
-          setToken(data.access_token)
-          const decoded = decodeToken(data.access_token)
-          if (decoded) setUser(decoded)
-        })
-        .catch(() => { /* refresh failed: remain logged out */ })
-        .finally(finish)
-      return () => { cancelled = true }
-    }
-
-    finish()
+    // StrictMode replays mount effects. Exchange a rotating refresh token only once.
+    restoreRequest.current ??= authApi.refresh({ refresh_token: storedRefresh })
+    restoreRequest.current
+      .then(({ data }) => {
+        if (cancelled || !data?.access_token || localStorage.getItem('refresh_token') !== storedRefresh) return
+        const decoded = decodeToken(data.access_token)
+        if (!decoded) return
+        localStorage.setItem('token', data.access_token)
+        if (data.refresh_token) localStorage.setItem('refresh_token', data.refresh_token)
+        setToken(data.access_token)
+        setUser(decoded)
+      })
+      .catch(() => { /* refresh failed: remain logged out */ })
+      .finally(() => {
+        restoreRequest.current = null
+        if (!cancelled) setIsLoading(false)
+      })
     return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [initial])
 
   const login = useCallback(async (credentials) => {
     const res = await authApi.login(credentials)

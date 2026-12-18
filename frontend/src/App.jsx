@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
+import { getDashboardPath } from './utils/navigation'
 import Navbar from './components/layout/Navbar'
 import Footer from './components/layout/Footer'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -33,31 +34,33 @@ function PageLoader() {
 
 function ProtectedRoute({ children, roles }) {
   const { user, isLoading } = useAuth()
-  const { pathname, search } = useLocation()
+  const location = useLocation()
   if (isLoading) return <PageLoader />
-  if (!user) {
-    const from = pathname === '/attendee' && /^\?section=(tickets|bookings)$/.test(search)
-      ? { pathname: pathname + search } : undefined
-    return <Navigate to="/login" state={{ from }} replace />
-  }
+  if (!user) return <Navigate to="/login" state={{ from: location }} replace />
   if (roles && !roles.includes(user.role)) return <Navigate to="/unauthorized" replace />
   return children
+}
+
+// Only resume known app destinations. Auth pages and the root are redirects themselves.
+function canResume(from, role) {
+  const path = from?.pathname
+  if (typeof path !== 'string') return false
+  if (path === '/admin') return role === 'admin'
+  if (path === '/organizer') return role === 'organizer' || role === 'admin'
+  if (path === '/checkout') return Boolean(from.state?.eventId)
+  return /^\/(?:attendee(?:\/profile)?|event\/[\w-]+|booking-confirmation\/\d+)$/.test(path)
 }
 
 function PublicOnlyRoute({ children }) {
   const { user, isLoading } = useAuth()
   const { pathname, state } = useLocation()
   if (isLoading) return <PageLoader />
-  if (user) {
-    const target = state?.from?.pathname
-    if (pathname === '/login' && /^\/(?:attendee\?section=(tickets|bookings)|event\/[\w-]+)$/.test(target)) {
-      return <Navigate to={target} replace />
-    }
-    if (user.role === 'admin') return <Navigate to="/admin" replace />
-    if (user.role === 'organizer') return <Navigate to="/organizer" replace />
-    return <Navigate to="/attendee" replace />
+  if (!user) return children
+  const from = state?.from
+  if ((pathname === '/login' || pathname === '/register') && canResume(from, user.role)) {
+    return <Navigate to={from} state={from.state} replace />
   }
-  return children
+  return <Navigate to={getDashboardPath(user.role)} replace />
 }
 
 function Lazy({ children }) {
@@ -98,20 +101,25 @@ function SiteLayout({ children }) {
 }
 
 export default function App() {
-  const { pathname } = useLocation()
-  const previousPath = useRef(pathname)
+  const location = useLocation()
+  const previous = useRef(location)
   useEffect(() => {
-    if (previousPath.current !== pathname) {
-      previousPath.current = pathname
+    const { pathname, hash } = location
+    const last = previous.current
+    previous.current = location
+    if (pathname === '/home' && hash === '#about') {
+      document.getElementById('about')?.scrollIntoView({ behavior: 'smooth' })
+    } else if (last.pathname !== '/' && (last.pathname !== pathname || last.hash === '#about')) {
       document.getElementById('main')?.focus({ preventScroll: true })
       window.scrollTo({ top: 0, behavior: 'instant' })
     }
-  }, [pathname])
+  }, [location])
 
   return (
     <ErrorBoundary>
       <Routes>
-        <Route path="/" element={<SiteLayout><HomePage /></SiteLayout>} />
+        <Route path="/" element={<PublicOnlyRoute><Navigate to="/login" replace /></PublicOnlyRoute>} />
+        <Route path="/home" element={<SiteLayout><HomePage /></SiteLayout>} />
         <Route path="/explore" element={<SiteLayout><ExplorePage /></SiteLayout>} />
         <Route path="/event/:id" element={<SiteLayout><EventDetailsPage /></SiteLayout>} />
         <Route path="/checkout" element={<ProtectedRoute><SiteLayout><CheckoutPage /></SiteLayout></ProtectedRoute>} />

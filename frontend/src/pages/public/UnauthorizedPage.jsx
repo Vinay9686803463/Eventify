@@ -1,14 +1,11 @@
 import { Link } from 'react-router-dom'
 import { ShieldAlert } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { getDashboardPath } from '../../utils/navigation'
 
 export default function UnauthorizedPage() {
   const { user } = useAuth()
-  const dashboardPath = user?.role === 'admin'
-    ? '/admin'
-    : user?.role === 'organizer'
-      ? '/organizer'
-      : '/attendee'
+  const dashboardPath = getDashboardPath(user?.role)
 
   return (
     <div className="container" style={{ paddingTop: 64, paddingBottom: 80 }}>

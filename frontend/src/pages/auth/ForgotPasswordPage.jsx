@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Mail, CalendarDays, CheckCircle } from 'lucide-react'
 import { authApi } from '../../api/client'
+import AuthLink from '../../components/AuthLink'
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
@@ -32,7 +33,7 @@ export default function ForgotPasswordPage() {
     <div className="auth-page">
       <div className="auth-card">
           <div className="auth-header">
-            <Link to="/" className="brand" style={{ justifyContent: 'center' }}>
+            <Link to="/home" className="brand" style={{ justifyContent: 'center' }}>
               <div className="brand-mark"><CalendarDays size={20} /></div>
               <div className="brand-name">Event<span>ify</span></div>
             </Link>
@@ -48,7 +49,7 @@ export default function ForgotPasswordPage() {
                 The link expires in 15 minutes and can be used once.
               </p>
               <p style={{ marginTop: 16 }}>
-                <Link to="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Back to sign in</Link>
+                <AuthLink to="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Back to sign in</AuthLink>
               </p>
             </div>
           ) : (
@@ -65,7 +66,7 @@ export default function ForgotPasswordPage() {
                 {busy ? 'Requesting…' : 'Send reset link'}
               </button>
               <p className="auth-footer">
-                Remembered it? <Link to="/login">Sign in</Link>
+                Remembered it? <AuthLink to="/login">Sign in</AuthLink>
               </p>
             </form>
           )}

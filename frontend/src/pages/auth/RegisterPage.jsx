@@ -1,11 +1,13 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Mail, Lock, Eye, EyeOff, CalendarDays, User } from 'lucide-react'
+import AuthLink from '../../components/AuthLink'
 import { useAuth } from '../../context/AuthContext'
 import { authApi } from '../../api/client'
 
 export default function RegisterPage() {
   const { login } = useAuth()
+  const { state } = useLocation()
   const navigate = useNavigate()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -43,11 +45,11 @@ export default function RegisterPage() {
       })
       setSuccess('Account created successfully. Signing you in...')
       try {
+        // PublicOnlyRoute handles the destination, just as it does on sign-in.
         await login({ email: email.trim(), password })
-        navigate('/', { replace: true })
       } catch {
         // Registration succeeded but auto-login failed; send to login.
-        navigate('/login', { replace: true })
+        navigate('/login', { state, replace: true })
       }
     } catch (err) {
       const msg = err?.response?.data?.detail || err?.message || 'Unable to create your account. Please try again.'
@@ -61,7 +63,7 @@ export default function RegisterPage() {
     <div className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand" style={{ justifyContent: 'center' }}>
+          <Link to="/home" className="brand" style={{ justifyContent: 'center' }}>
             <div className="brand-mark"><CalendarDays size={20} /></div>
             <div className="brand-name">Event<span>ify</span></div>
           </Link>
@@ -158,7 +160,7 @@ export default function RegisterPage() {
         </form>
 
         <p className="auth-footer">
-          Already have an account? <Link to="/login">Sign in</Link>
+          Already have an account? <AuthLink to="/login">Sign in</AuthLink>
         </p>
       </div>
     </div>

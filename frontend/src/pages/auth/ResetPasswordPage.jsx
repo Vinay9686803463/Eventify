@@ -54,7 +54,7 @@ export default function ResetPasswordPage() {
     <div className="auth-page">
       <div className="auth-card">
           <div className="auth-header">
-            <Link to="/" className="brand" style={{ justifyContent: 'center' }}>
+            <Link to="/home" className="brand" style={{ justifyContent: 'center' }}>
               <div className="brand-mark"><CalendarDays size={20} /></div>
               <div className="brand-name">Event<span>ify</span></div>
             </Link>

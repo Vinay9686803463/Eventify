@@ -22,7 +22,13 @@ async function check(name, url, viewport) {
   let title = '';
   try {
     await page.goto(`${base}${url}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForTimeout(2500);
+    if (url === '/') {
+      await page.waitForURL(`${base}/login`, { timeout: 5000 });
+      await page.getByRole('button', { name: 'Sign In', exact: true }).waitFor({ timeout: 5000 });
+      await page.locator('main a[href="/register"]').waitFor({ timeout: 5000 });
+    } else {
+      await page.waitForTimeout(2500);
+    }
     title = await page.title();
   } catch (e) {
     errors.push(`goto: ${String(e).slice(0, 160)}`);
@@ -33,8 +39,10 @@ async function check(name, url, viewport) {
   await page.screenshot({ path: `${process.env.E2E_SHOTS_DIR || '/tmp/opencode'}/shot-${name}.png`, fullPage: false });
   await page.close();
 }
-await check('home-desktop', '/', { width: 1440, height: 900 });
-await check('home-mobile', '/', { width: 390, height: 844 });
+await check('landing-desktop', '/', { width: 1440, height: 900 });
+await check('landing-mobile', '/', { width: 390, height: 844 });
+await check('home-desktop', '/home', { width: 1440, height: 900 });
+await check('home-mobile', '/home', { width: 390, height: 844 });
 await check('explore', '/explore', { width: 1440, height: 900 });
 const eventId = process.env.E2E_EVENT_ID || '20';
 await check('event-detail', `/event/${eventId}`, { width: 1440, height: 900 });

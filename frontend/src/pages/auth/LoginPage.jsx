@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Mail, Lock, Eye, EyeOff, CalendarDays } from 'lucide-react'
+import AuthLink from '../../components/AuthLink'
 import { useAuth } from '../../context/AuthContext'
 
 export default function LoginPage() {
@@ -35,7 +36,7 @@ export default function LoginPage() {
     <div className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand" style={{ justifyContent: 'center' }}>
+          <Link to="/home" className="brand" style={{ justifyContent: 'center' }}>
             <div className="brand-mark"><CalendarDays size={20} /></div>
             <div className="brand-name">Event<span>ify</span></div>
           </Link>
@@ -95,10 +96,10 @@ export default function LoginPage() {
         </form>
 
         <p style={{ marginTop: 12, textAlign: 'right' }}>
-          <Link to="/forgot-password" style={{ fontSize: 13, color: 'var(--primary)', fontWeight: 600 }}>Forgot password?</Link>
+          <AuthLink to="/forgot-password" style={{ fontSize: 13, color: 'var(--primary)', fontWeight: 600 }}>Forgot password?</AuthLink>
         </p>
         <p className="auth-footer">
-          Don’t have an account? <Link to="/register">Create one</Link>
+          Don’t have an account? <AuthLink to="/register">Create one</AuthLink>
         </p>
       </div>
     </div>

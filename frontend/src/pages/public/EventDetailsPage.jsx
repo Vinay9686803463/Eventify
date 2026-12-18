@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
+import { useParams, Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   Calendar, MapPin, Clock, ArrowLeft, Heart, Share2, User, Tag,
   Minus, Plus, ShieldCheck, Ticket, AlertCircle, Loader2,
@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { eventsApi, reviewsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
+import AuthLink from '../../components/AuthLink'
 import useFavorites from './useFavorites'
 import EmptyState from '../../components/ui/EmptyState'
 import {
@@ -205,7 +206,7 @@ function ReviewsSection({ event, user }) {
       )}
       {!user && (
         <p style={{ color: 'var(--text-muted)', fontSize: 14 }}>
-          <Link to="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Sign in</Link> with a booked account to write a review.
+          <AuthLink to="/login" style={{ color: 'var(--primary)', fontWeight: 600 }}>Sign in</AuthLink> with a booked account to write a review.
         </p>
       )}
     </div>
@@ -214,6 +215,7 @@ function ReviewsSection({ event, user }) {
 
 export default function EventDetailsPage() {
   const { id } = useParams()
+  const from = useLocation()
   const navigate = useNavigate()
   const { user } = useAuth()
   const [event, setEvent] = useState(null)
@@ -326,7 +328,7 @@ export default function EventDetailsPage() {
   }
 
   const requireLogin = () => {
-    navigate('/login', { state: { from: { pathname: `/event/${id}` } } })
+    navigate('/login', { state: { from } })
   }
 
   const toggleWaitlist = async () => {
@@ -608,7 +610,7 @@ export default function EventDetailsPage() {
 
             {!user && !isSoldOut && (
               <p style={{ marginTop: 12, fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
-                New to Eventify? <Link to="/register" style={{ color: 'var(--primary)', fontWeight: 600 }}>Create an account</Link>
+                New to Eventify? <AuthLink to="/register" style={{ color: 'var(--primary)', fontWeight: 600 }}>Create an account</AuthLink>
               </p>
             )}
 

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
+import { getDashboardPath } from '../../utils/navigation'
 import useAccountMenu from './useAccountMenu'
 
 function getRoleLabel(role) {
@@ -78,7 +79,7 @@ export default function DashboardLayout({
 
   const handleLogout = () => {
     logout()
-    navigate('/login')
+    navigate('/login', { replace: true })
   }
 
   const roleLabel = getRoleLabel(user?.role)
@@ -94,7 +95,7 @@ export default function DashboardLayout({
         role={mobileOpen ? 'dialog' : 'complementary'} aria-modal={mobileOpen || undefined}
         aria-label="Dashboard navigation" onKeyDown={e => { if (mobileOpen && e.key === 'Escape') closeMenu() }}>
         <div className="db-sidebar-top">
-          <Link to="/" className="db-brand" aria-label="Eventify home">
+          <Link to="/home" className="db-brand" aria-label="Eventify home">
             <span className="db-brand-mark"><CalendarDays size={18} /></span>
             {!collapsed && <span className="db-brand-name">Eventify</span>}
           </Link>
@@ -163,7 +164,7 @@ export default function DashboardLayout({
               <Menu size={20} />
             </button>
             <nav className="db-breadcrumbs" aria-label="Breadcrumb">
-              <Link to="/">Home</Link>
+              <Link to="/home">Home</Link>
               {crumbs.map((c) => (
                 <span key={c.to} className="db-breadcrumb-sep">
                   <span className="db-breadcrumb-slash">/</span>
@@ -194,7 +195,7 @@ export default function DashboardLayout({
                     <div className="db-dropdown-email">{user?.email || ''}</div>
                   </div>
                   <Link to="/attendee/profile" className="db-dropdown-item" role="menuitem"><User size={16} /> Profile</Link>
-                  <Link to={`/${user.role}`} className="db-dropdown-item" role="menuitem"><LayoutDashboard size={16} /> Dashboard</Link>
+                  <Link to={getDashboardPath(user.role)} className="db-dropdown-item" role="menuitem"><LayoutDashboard size={16} /> Dashboard</Link>
                   <button type="button" className="db-dropdown-item danger" role="menuitem" onClick={handleLogout}><LogOut size={16} /> Log out</button>
                 </div>
               )}
