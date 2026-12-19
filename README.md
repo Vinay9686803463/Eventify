@@ -104,9 +104,12 @@ cd backend && python -m uvicorn main:app --reload --port 8000
 cd frontend && npm run dev
 ```
 
-Frontend: <http://localhost:5173> · API docs (Swagger): <http://127.0.0.1:8000/docs>
+Frontend: <http://localhost:5173> 
+API docs (Swagger): <http://127.0.0.1:8000/docs>
 
-### Testing & linting
+---
+
+## Testing & linting
 
 ```bash
 (cd backend && python -m ruff check . && python -m ruff format --check . && python -m pytest)
@@ -154,8 +157,8 @@ and screenshots are printed at the start of each run and kept under
 
 ---
 
-### Email setup (password reset, verification, booking emails)
----
+## Email setup (password reset, verification, booking emails)
+
 **Step 2: PASS.** Gmail SMTP authentication, verified STARTTLS and message acceptance passed. The user confirmed that the approved test arrived in their Gmail inbox with the correct purple-and-white Eventify branding. See the [verification record](docs/WEBSITE_AUDIT.md#email-configuration-verification).
 
 `EMAIL_PROVIDER=none` (default) disables delivery. For SMTP, see [Email setup](docs/EMAIL_SETUP.md) and [`backend/.env.example`](backend/.env.example). Gmail requires 2-Step Verification and a Google **App Password**. Use verified STARTTLS on 587 or implicit TLS on 465. Set the public HTTPS frontend origin in `FRONTEND_BASE_URL` or `FRONTEND_URL` before sending links to other devices.
