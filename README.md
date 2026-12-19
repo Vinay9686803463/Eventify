@@ -9,11 +9,7 @@
 
 Eventify is a full-stack event discovery, management, and ticket-booking platform for attendees, organizers, and administrators. Attendees browse and book events with QR tickets, organizers create events and scan tickets at the door, and admins moderate the whole platform.
 
-> **Honesty note:** the seeded events in development databases are clearly labeled demo content (`[Demo event]` descriptions, `demo-` slugs), and payments are **simulated** — no real money is charged anywhere in this system.
-
-**Live demo:** _Coming soon — deployment in preparation (see [Deployment](#deployment))._
-
-**Steps 1–4 review (17 Dec 2026):** See the [final verification record](docs/WEBSITE_AUDIT.md#final-verification--17-december-2026), [email checks](docs/EMAIL_SETUP.md), [physical QR results](docs/QR_SCANNER_TESTING.md) and [UI/accessibility matrix](docs/UI_ACCESSIBILITY_AUDIT.md). Verification used isolated databases and a local production build. Public HTTPS configuration and hosted behavior are separate release checks.
+**Live demo:** https://eventify-n3lf-sable.vercel.app/login
 
 ---
 
@@ -38,6 +34,8 @@ Eventify is a full-stack event discovery, management, and ticket-booking platfor
 - Globally paginated **demo payment records** API/UI (search, status/event/date filters, confirmed-revenue totals)
 - Ticket management, attendance reports with CSV export, analytics
 
+---
+
 ## Technology stack
 
 | Layer | Technology |
@@ -47,6 +45,8 @@ Eventify is a full-stack event discovery, management, and ticket-booking platfor
 | Database | Neon PostgreSQL (serverless) |
 | Auth | JWT access/refresh tokens, Argon2id password hashing (`pwdlib`), role-based guards |
 | Tooling | ESLint, Oxlint, Ruff, Pytest, Git |
+
+---
 
 ## System architecture
 
@@ -68,6 +68,7 @@ flowchart LR
     UI -->|REST /api/v1| AUTH & EV & REG & TIX & ADM
     CAM --> ATT
     AUTH & EV & REG & TIX & ATT & ADM --> DB
+    
 ```
 
 ## Database architecture
@@ -81,46 +82,6 @@ Alembic migrations (current head `f1a2b3c4d5e6`):
 | `c9d0e1f2a3b4` | QR attendance audit (`ticket_checkins`) |
 | `d1e2f3a4b5c6` | Planned platform tables (organizers, bookings, payments, favorites, notifications, …) |
 | `f1a2b3c4d5e6` | Email verification fields on `users` |
-
-Design notes:
-- Integer primary keys throughout (no UUIDs); foreign keys with explicit `ondelete` behavior; check constraints for capacity, prices, and status values.
-- **Registration-based ticketing is the live booking system of record.** The `bookings`/`booking_items`/`payments` tables exist from the planned-schema migration but are intentionally unused — demo payments are pending→confirmed registration transitions, not a second ledger.
-- Demo payment integrity: registration reserves seats atomically (`FOR UPDATE` + conditional update), price computed server-side, duplicate active registrations rejected, idempotent payment retries, failed/cancelled demo payments release inventory and issue **no** tickets.
-
-## Workflows
-
-**Booking:** select ticket type & quantity → checkout (simulated payment notice, no card fields) → server creates registration (free = confirmed instantly; paid = pending with 15-minute reservation) → demo payment `success` confirms and issues one unique ticket per admission, `failed`/`cancelled` cancels and releases seats → confirmation page with QR downloads.
-
-**QR tickets:** each ticket gets an HMAC-SHA256-signed token containing version, ticket and event IDs, booking reference and issue time. Organizers verify (`/events/{id}/tickets/verify`, read-only) then check in (`/events/{id}/check-in`, row-locked, unique audit row). Cancelling an unused booking voids its tickets. Once any ticket is used, the booking cannot release those seats.
-
-## Getting started (Linux)
-
-Prerequisites: Python 3.12+, Node.js `^20.19.0 || >=22.12.0` (required by Vite 8), access to a PostgreSQL database (Neon recommended).
-
-```bash
-git clone <your-fork-url> && cd Eventify
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r backend/requirements.txt
-cd frontend && npm install && cd ..
-```
-
-### Environment
-
-Backend — copy `backend/.env.example` to `backend/.env` and fill in (never commit the real file):
-
-```env
-DATABASE_URL=postgresql://user:password@host.neon.tech/dbname?sslmode=require
-EVENTIFY_JWT_SECRET=<generate-a-long-random-secret-at-least-32-chars>
-FRONTEND_URL=http://localhost:5173
-EVENTIFY_QR_SECRET=<optional-separate-qr-signing-secret>
-EMAIL_PROVIDER=none            # set to smtp + SMTP_* to enable real email (see Email setup)
-```
-
-Frontend — copy `frontend/.env.example` to `frontend/.env.local`:
-
-```env
-VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1
-```
 
 ### Database migration & seed
 
@@ -180,6 +141,8 @@ Available suites: `browser-smoke`, `authenticated`, `email`, `responsive`,
 and screenshots are printed at the start of each run and kept under
 `/tmp/eventify-results-*`; no real credentials, tokens or emails are stored there.
 
+---
+
 ## Security features
 
 - Argon2id password hashing (legacy hashes still verify); JWT access (30 min) / refresh (7 d) tokens with type separation and `jti`
@@ -189,8 +152,10 @@ and screenshots are printed at the start of each run and kept under
 - HMAC-signed QR tokens with a signing key derived separately from the JWT secret; signed-token tampering rejected
 - Generic error responses (no stack traces/secrets to clients); secrets only via environment variables
 
-### Email setup (password reset, verification, booking emails)
+---
 
+### Email setup (password reset, verification, booking emails)
+---
 **Step 2: PASS.** Gmail SMTP authentication, verified STARTTLS and message acceptance passed. The user confirmed that the approved test arrived in their Gmail inbox with the correct purple-and-white Eventify branding. See the [verification record](docs/WEBSITE_AUDIT.md#email-configuration-verification).
 
 `EMAIL_PROVIDER=none` (default) disables delivery. For SMTP, see [Email setup](docs/EMAIL_SETUP.md) and [`backend/.env.example`](backend/.env.example). Gmail requires 2-Step Verification and a Google **App Password**. Use verified STARTTLS on 587 or implicit TLS on 465. Set the public HTTPS frontend origin in `FRONTEND_BASE_URL` or `FRONTEND_URL` before sending links to other devices.
@@ -206,25 +171,21 @@ Registration queues separate welcome and verification messages. Verification is 
 
 Booking confirmations, booking cancellations and event cancellations are queued after commit. A queue submission or SMTP acceptance does not prove inbox delivery. In-app notifications remain the durable record.
 
-## Deployment
+---
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the production-safe checklist, env vars, Render/Vercel setup, migration/rollback flow, and smoke tests. See also [docs/SECURITY.md](docs/SECURITY.md) and [docs/DATABASE_BACKUP.md](docs/DATABASE_BACKUP.md).
+## Deployment
 
 - **Frontend (Vercel):** root `frontend`, build `npm run build`, output `dist`, set `VITE_API_BASE_URL=https://<backend>/api/v1`. `frontend/vercel.json` provides SPA rewrites.
 - **Backend (Render/Railway/Fly/VM):** install `backend/requirements.txt`, set env vars (`DEBUG=false`, HTTPS `FRONTEND_URL`/`FRONTEND_BASE_URL`, Neon `DATABASE_URL`), run `python -m alembic upgrade head` as a release step after backup, start `uvicorn main:app --host 0.0.0.0 --port $PORT`.
 - **Health checks:** `GET /api/v1/health` (liveness), `GET /api/v1/health/ready` (DB readiness).
 
-## Screenshots
+| Resource | Link |
+|---|---|
+| 🚀 **Live Demo** | [Eventify](https://eventify-n3lf-sable.vercel.app/login) |
+| 💻 **GitHub Repository** | [Eventify Repository](https://github.com/Vinay9686803463/Evetify) |
+| ⚙️ **Backend API** | [Eventify Bakend](https://eventify-sandy-alpha.vercel.app/) |
 
-Screenshots captured during authenticated browser testing live in [`docs/screenshots/`](docs/screenshots/): homepage (desktop + mobile), explore, event details, checkout, booking confirmation, and the attendee/organizer/admin dashboards. (Test data only — no real credentials or usable QR tokens are shown.)
-
-## Final verification (17 December 2026, isolated local run)
-
-- Python 3.12.16: backend compile PASS, **187 passed**, 0 failed, 0 skipped, 1 warning (TestClient deprecation). Ruff lint + format clean repo-wide; ESLint, Oxlint and production build PASS; pip/npm audits clean.
-- Browser harness `--all`: smoke 8/8, authenticated 87/87, mocked email 32/32, responsive 18/18, scanner 6/6, interactions 28 scans/0 failures, light 258/0, dark 258/0, affected 62/0, axe 9/0, security workflows 13/13.
-- Runtime (loopback): API medians 3–21 ms (p95 ≤ 61 ms); dashboard UI loads ~0.92–0.94 s median; zero duplicate API requests on tracked flows.
-- Rate-limit/XFF security: 24 unit regressions plus real-browser cross-origin, CORS, header, XSS and IDOR checks passed.
-- No Neon access, real email, payment, secret rotation or deploy in the verification pass. The Step 5 work was committed and pushed as `410e1fd` by another process; GitHub Actions CI run `50064775212` completed **success** on that exact SHA (backend + frontend). Historical physical-QR and real-Gmail evidence is preserved in `docs/WEBSITE_AUDIT.md`.
+---
 
 ## Known limitations
 
@@ -237,6 +198,6 @@ Screenshots captured during authenticated browser testing live in [`docs/screens
 - Notifications are created by domain flows only; there is no admin broadcast composer yet.
 - Email delivery is best-effort: the bounded in-process queue can drop work at capacity or shutdown. Forgot-password responses stay generic. An authenticated resend reports when mail cannot be queued.
 
-## License
+---
 
-MIT
+⭐ If you find Eventify useful, consider giving the repository a star.
